@@ -5,6 +5,11 @@ server:
 metrics:
   addr: "127.0.0.1:9090"
 
+tracer:
+  enabled: false
+  endpoint: "localhost:4317"
+  insecure: true
+
 gateway:
   load_shedding:
     enabled: true
@@ -16,8 +21,12 @@ gateway:
     - name: users
       path: /users
       upstreams:
-        - http://localhost:8081
-        - http://localhost:8082
+        # Weights split traffic 90/10 between the two upstreams, which is
+        # useful for canary rollouts. Both must be healthy.
+        - url: http://localhost:8081
+          weight: 9
+        - url: http://localhost:8082
+          weight: 1
       load_balancer: round_robin
       timeout: 5s
       health_check:
@@ -33,9 +42,35 @@ gateway:
         failure_threshold: 5
         recovery_timeout: 30s
         success_threshold: 3
+      set_headers:
+        X-Environment: development
 
     - name: orders
       path: /orders
       upstreams:
-        - http://localhost:8081
+        - url: http://localhost:8081
       timeout: 10s
+
+    - name: internal
+      path: /internal
+      upstreams:
+        - url: http://localhost:8081
+      auth:
+        type: api_key
+        api_key:
+          header: X-API-Key
+          keys:
+            - dev-internal-key
+      remove_headers:
+        - X-Debug
+
+    # A JWT-protected route. Tokens are validated with a shared HS256 secret,
+    # or with a JWKS file of ES256 public keys.
+    # - name: secure
+    #   path: /secure
+    #   upstreams:
+    #     - url: http://localhost:8081
+    #   auth:
+    #     type: jwt
+    #     jwt:
+    #       secret: change-me-in-production

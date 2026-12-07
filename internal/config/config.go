@@ -16,10 +16,18 @@ import (
 type Config struct {
 	Server  ServerConfig  `mapstructure:"server"`
 	Metrics MetricsConfig `mapstructure:"metrics"`
+	Tracer  TracerConfig  `mapstructure:"tracer"`
 	Gateway GatewayConfig `mapstructure:"gateway"`
 	// Healthcheck is set by the --healthcheck flag and is not read from the
 	// config file.
 	Healthcheck bool `mapstructure:"-"`
+}
+
+// TracerConfig holds OpenTelemetry tracing configuration.
+type TracerConfig struct {
+	Enabled  bool   `mapstructure:"enabled"`
+	Endpoint string `mapstructure:"endpoint"`
+	Insecure bool   `mapstructure:"insecure"`
 }
 
 // ServerConfig holds HTTP server configuration.
@@ -52,13 +60,52 @@ type RouteConfig struct {
 	Name           string               `mapstructure:"name"`
 	Host           string               `mapstructure:"host"`
 	Path           string               `mapstructure:"path"`
-	Upstreams      []string             `mapstructure:"upstreams"`
+	Upstreams      []UpstreamConfig     `mapstructure:"upstreams"`
 	LoadBalancer   string               `mapstructure:"load_balancer"`
 	StripPrefix    string               `mapstructure:"strip_prefix"`
+	AddPrefix      string               `mapstructure:"add_prefix"`
+	Rewrites       []RewriteConfig      `mapstructure:"rewrites"`
+	SetHeaders     map[string]string    `mapstructure:"set_headers"`
+	RemoveHeaders  []string             `mapstructure:"remove_headers"`
 	HealthCheck    HealthCheckConfig    `mapstructure:"health_check"`
 	Timeout        time.Duration        `mapstructure:"timeout"`
 	RateLimit      RateLimitConfig      `mapstructure:"rate_limit"`
 	CircuitBreaker CircuitBreakerConfig `mapstructure:"circuit_breaker"`
+	Auth           AuthConfig           `mapstructure:"auth"`
+}
+
+// UpstreamConfig is a single upstream in a route's pool.
+type UpstreamConfig struct {
+	URL    string `mapstructure:"url"`
+	Weight int    `mapstructure:"weight"`
+}
+
+// RewriteConfig is a path rewrite rule.
+type RewriteConfig struct {
+	Pattern     string `mapstructure:"pattern"`
+	Replacement string `mapstructure:"replacement"`
+}
+
+// AuthConfig configures per-route authentication.
+type AuthConfig struct {
+	// Type is one of none, jwt, or api_key.
+	Type   string       `mapstructure:"type"`
+	JWT    JWTConfig    `mapstructure:"jwt"`
+	APIKey APIKeyConfig `mapstructure:"api_key"`
+}
+
+// JWTConfig validates bearer tokens with either an HS256 shared secret or a
+// JWKS file of public keys (ES256).
+type JWTConfig struct {
+	Secret         string   `mapstructure:"secret"`
+	JWKSFile       string   `mapstructure:"jwks_file"`
+	RequiredClaims []string `mapstructure:"required_claims"`
+}
+
+// APIKeyConfig validates a static key sent in a header.
+type APIKeyConfig struct {
+	Header string   `mapstructure:"header"`
+	Keys   []string `mapstructure:"keys"`
 }
 
 // HealthCheckConfig configures upstream health checking.
@@ -107,6 +154,11 @@ func Default() *Config {
 		},
 		Metrics: MetricsConfig{
 			Addr: defaultMetricsAddr,
+		},
+		Tracer: TracerConfig{
+			Enabled:  false,
+			Endpoint: "localhost:4317",
+			Insecure: true,
 		},
 		Gateway: GatewayConfig{
 			LoadShedding: LoadSheddingConfig{
@@ -195,6 +247,10 @@ func setViperDefaults(v *viper.Viper, cfg *Config) {
 	v.SetDefault("server.shutdown_timeout", cfg.Server.ShutdownTimeout)
 	v.SetDefault("metrics.addr", cfg.Metrics.Addr)
 
+	v.SetDefault("tracer.enabled", cfg.Tracer.Enabled)
+	v.SetDefault("tracer.endpoint", cfg.Tracer.Endpoint)
+	v.SetDefault("tracer.insecure", cfg.Tracer.Insecure)
+
 	v.SetDefault("gateway.load_shedding.enabled", cfg.Gateway.LoadShedding.Enabled)
 	v.SetDefault("gateway.load_shedding.initial_limit", cfg.Gateway.LoadShedding.InitialLimit)
 	v.SetDefault("gateway.load_shedding.min_limit", cfg.Gateway.LoadShedding.MinLimit)
@@ -215,6 +271,20 @@ func (c *Config) applyDefaults() {
 
 	for i := range c.Gateway.Routes {
 		r := &c.Gateway.Routes[i]
+		for j := range r.Upstreams {
+			if r.Upstreams[j].Weight <= 0 {
+				r.Upstreams[j].Weight = 1
+			}
+		}
+		if r.Auth.Type == "" {
+			r.Auth.Type = "none"
+		}
+		if r.Auth.Type == "jwt" && len(r.Auth.JWT.RequiredClaims) == 0 {
+			r.Auth.JWT.RequiredClaims = []string{"sub"}
+		}
+		if r.Auth.Type == "api_key" && r.Auth.APIKey.Header == "" {
+			r.Auth.APIKey.Header = "X-API-Key"
+		}
 		if r.LoadBalancer == "" {
 			r.LoadBalancer = "round_robin"
 		}
@@ -261,6 +331,9 @@ func (c *Config) Validate() error {
 	if c.Metrics.Addr == "" {
 		errs = append(errs, errors.New("metrics.addr is required"))
 	}
+	if c.Tracer.Enabled && c.Tracer.Endpoint == "" {
+		errs = append(errs, errors.New("tracer.endpoint is required when tracing is enabled"))
+	}
 
 	if len(c.Gateway.Routes) == 0 {
 		errs = append(errs, errors.New("gateway.routes must contain at least one route"))
@@ -297,10 +370,36 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s.upstreams must contain at least one URL", prefix))
 		}
 		for _, upstream := range r.Upstreams {
-			u, err := url.Parse(upstream)
+			u, err := url.Parse(upstream.URL)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				errs = append(errs, fmt.Errorf("%s.upstreams contains invalid URL %q", prefix, upstream))
+				errs = append(errs, fmt.Errorf("%s.upstreams contains invalid URL %q", prefix, upstream.URL))
 			}
+		}
+
+		if r.AddPrefix != "" && !strings.HasPrefix(r.AddPrefix, "/") {
+			errs = append(errs, fmt.Errorf("%s.add_prefix must start with /", prefix))
+		}
+		for _, rewrite := range r.Rewrites {
+			if rewrite.Pattern == "" {
+				errs = append(errs, fmt.Errorf("%s.rewrites pattern is required", prefix))
+			}
+		}
+
+		switch r.Auth.Type {
+		case "", "none":
+		case "jwt":
+			if (r.Auth.JWT.Secret == "") == (r.Auth.JWT.JWKSFile == "") {
+				errs = append(errs, fmt.Errorf("%s.auth.jwt requires exactly one of secret or jwks_file", prefix))
+			}
+		case "api_key":
+			if len(r.Auth.APIKey.Keys) == 0 {
+				errs = append(errs, fmt.Errorf("%s.auth.api_key.keys must contain at least one key", prefix))
+			}
+			if r.Auth.APIKey.Header == "" {
+				errs = append(errs, fmt.Errorf("%s.auth.api_key.header is required", prefix))
+			}
+		default:
+			errs = append(errs, fmt.Errorf("%s.auth.type must be one of none, jwt, api_key", prefix))
 		}
 
 		switch r.LoadBalancer {

@@ -50,6 +50,11 @@ func main() {
 			"method":   r.Method,
 			"path":     r.URL.Path,
 			"query":    r.URL.RawQuery,
+			"identity": zh.M{
+				"user_id":   r.Header.Get("X-User-ID"),
+				"scopes":    r.Header.Get("X-Scopes"),
+				"auth_type": r.Header.Get("X-Auth-Type"),
+			},
 		})
 	})
 

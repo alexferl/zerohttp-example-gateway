@@ -1,22 +1,26 @@
 # zerohttp-example-gateway
 
-An API gateway example built with [zerohttp](https://github.com/alexferl/zerohttp). It routes requests to upstream pools and composes resilience and observability middleware around each route.
+An API gateway example built with [zerohttp](https://github.com/alexferl/zerohttp). It routes requests to upstream pools and composes authentication, traffic, resilience, and observability policies around each route.
 
 ## What it demonstrates
 
 - Config-driven host/path routing with per-route upstream pools
+- Weighted traffic splitting for canary rollouts
+- Per-route JWT (HS256 shared secret or ES256 JWKS) and API-key authentication, with identity headers forwarded upstream
 - Load balancing (round-robin, random, least connections) and upstream health checks
-- Per-route timeouts, circuit breaking, and rate limiting
+- Per-route timeouts, circuit breaking, rate limiting, path rewrites, and header policies
 - Adaptive load shedding
-- Prometheus metrics on a dedicated listener and health endpoints
+- OpenTelemetry tracing (gateway → upstream) and Prometheus metrics, including per-route upstream latency
+- `/readyz` that reports ready only when every route has a healthy upstream
 - Graceful shutdown and a distroless container image
 
 ## Architecture
 
 ```
 client ──► gateway (zerohttp)
-              ├── /users  ──► upstream pool: LB + health checks + timeout + breaker + rate limit
+              ├── /users  ──► weighted upstream pool: auth + LB + health + timeout + breaker + rate limit
               ├── /orders ──► upstream pool
+              ├── /internal ──► API-key protected route
               └── /livez, /readyz, /startupz, :9090/metrics
 ```
 
@@ -37,10 +41,14 @@ go run ./cmd/gateway --config config.example.yaml
 
 ```bash
 curl -s localhost:8080/users/1
-# {"method":"GET","path":"/users/1","query":"","upstream":"upstream-a"}
+# {"method":"GET","path":"/users/1","query":"","upstream":"upstream-a","identity":{...}}
 
-curl -si localhost:8080/users/2 | head -5   # X-Gateway-Route: users, X-Upstream: upstream-b
-curl -si localhost:8080/nope                # 404 problem detail
+curl -si localhost:8080/users/2 | head -5      # X-Gateway-Route: users
+curl -si localhost:8080/nope                   # 404 problem detail
+curl -s localhost:8080/readyz                  # readiness with per-upstream status
+curl -s -H 'X-API-Key: dev-internal-key' localhost:8080/internal
+# {"identity":{"user_id":"","scopes":"","auth_type":"api_key"},...}
+curl -si localhost:8080/internal               # 401 without the key
 ```
 
 Demo the resilience policies with the upstream's query parameters:
@@ -51,8 +59,14 @@ curl -si 'localhost:8080/users?delay=6s'
 
 # Simulated upstream failures; the circuit breaker opens after 5
 curl -si 'localhost:8080/users?fail=1'
-curl -si 'localhost:8080/users?fail=1'      # 503 once the breaker is open
+curl -si 'localhost:8080/users?fail=1'         # 503 once the breaker is open
 ```
+
+## Authentication
+
+- **API keys:** set `auth.type: api_key` and one or more `auth.api_key.keys`. The gateway compares keys in constant time, strips the key before proxying, and sets `X-Auth-Type: api_key`.
+- **JWT:** set `auth.type: jwt` with either an HS256 `secret` or a `jwks_file` containing ES256 public keys. Valid tokens forward `X-User-ID` from `sub`, `X-Scopes` from `scope`, and `X-Auth-Type: jwt`.
+- Routes without auth still have client-supplied `X-User-ID`, `X-Scopes`, and `X-Auth-Type` stripped, so upstreams can trust only gateway-set identity headers.
 
 ## Configuration
 
@@ -63,16 +77,24 @@ See [`config.example.yaml`](config.example.yaml). Routes are matched in order. `
 | `server.bind_addr` | HTTP listen address | `:8080` |
 | `server.shutdown_timeout` | Graceful shutdown timeout | `30s` |
 | `metrics.addr` | Prometheus listener | `127.0.0.1:9090` |
+| `tracer.enabled` | Enable OTLP tracing | `false` |
+| `tracer.endpoint` | OTLP gRPC endpoint | `localhost:4317` |
 | `gateway.load_shedding.*` | Adaptive load shedding | enabled |
-| `routes[].upstreams` | One or more upstream base URLs | required |
+| `routes[].upstreams[].url` | Upstream base URL | required |
+| `routes[].upstreams[].weight` | Relative traffic weight | `1` |
 | `routes[].load_balancer` | `round_robin`, `random`, `least_connections` | `round_robin` |
-| `routes[].strip_prefix` | Prefix removed before proxying | none |
+| `routes[].strip_prefix` / `add_prefix` | Path adjustments before proxying | none |
+| `routes[].rewrites` | Glob path rewrite rules | none |
+| `routes[].set_headers` / `remove_headers` | Headers applied to upstream requests | none |
 | `routes[].timeout` | Per-request timeout (`504` on expiry) | `30s` |
 | `routes[].health_check` | Upstream health check interval/timeout/path | `10s` / `2s` / `/health` |
 | `routes[].rate_limit` | Per-route in-memory rate limit | disabled; `100/m` when enabled |
 | `routes[].circuit_breaker` | Per-route circuit breaker | disabled; 5 failures / 30s / 3 successes when enabled |
+| `routes[].auth` | `none`, `jwt`, or `api_key` | `none` |
 
 Configuration priority: flags > `GATEWAY_*` environment variables > config file > defaults. Routes are defined in the config file.
+
+Weights are implemented by repeating upstream entries in the proxy's selection pool (capped at 100 entries). With `round_robin`, a 9/1 split sends exactly 90% to the heavy upstream.
 
 ## Docker
 
@@ -81,17 +103,22 @@ docker compose up --build
 curl -s localhost:8080/users/1
 ```
 
-The image builds both the gateway and the demo upstream; the Compose file runs one gateway and two upstreams.
+The image builds both the gateway and the demo upstream. Compose runs one gateway, two upstreams, and Jaeger with tracing enabled; the UI is at http://localhost:16686.
 
 ## Observability
 
-- `/livez`, `/readyz`, `/startupz` — health endpoints
-- `:9090/metrics` — Prometheus metrics, including `gateway_requests_total{route=...}`
-- Structured request logs from zerohttp's default middleware
+- `/livez`, `/readyz`, `/startupz` — health endpoints; `/readyz` probes every upstream health endpoint
+- `:9090/metrics` — Prometheus metrics:
+  - `gateway_requests_total{route}`
+  - `gateway_upstream_requests_total{route,upstream,result}`
+  - `gateway_upstream_duration_seconds{route,upstream}` histogram
+  - zerohttp's default middleware metrics
+- OpenTelemetry spans for inbound requests, with `traceparent` propagated to upstreams
 
 ## Notes
 
 - Rate limits are per gateway instance and in memory. For a fleet, use the Redis store from [zerohttp-contrib](https://github.com/alexferl/zerohttp-contrib) (`middleware/ratelimit`).
 - This example serves plain HTTP; terminate TLS at the gateway or in front of it.
 - Upstream health checks remove failing backends from rotation, but in-flight requests are not retried.
+- JWT JWKS validation is ES256-only; HS256 is available for self-contained setups.
 - The demo upstream's `fail=1` and `delay=...` query parameters exist only to demonstrate the gateway policies.
