@@ -223,6 +223,28 @@ gateway:
 	zhtest.AssertEqual(t, []string{"sub"}, cfg.Gateway.Routes[1].Auth.JWT.RequiredClaims)
 }
 
+func TestLoad_InvalidLoadShedding(t *testing.T) {
+	content := `
+gateway:
+  load_shedding:
+    enabled: true
+    initial_limit: 5
+    min_limit: 10
+    max_limit: 20
+  routes:
+    - name: users
+      path: /users
+      upstreams:
+        - url: http://localhost:8081
+`
+	withConfigFile(t, content)
+	withArgs(t, "gateway")
+
+	_, err := Load()
+	zhtest.AssertError(t, err)
+	zhtest.AssertErrorContains(t, err, "min_limit <= initial_limit <= max_limit")
+}
+
 func TestLoad_DuplicateRoute(t *testing.T) {
 	content := `
 gateway:
