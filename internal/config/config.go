@@ -335,6 +335,16 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("tracer.endpoint is required when tracing is enabled"))
 	}
 
+	if c.Gateway.LoadShedding.Enabled {
+		limits := c.Gateway.LoadShedding
+		switch {
+		case limits.MinLimit <= 0 || limits.InitialLimit <= 0 || limits.MaxLimit <= 0:
+			errs = append(errs, errors.New("gateway.load_shedding limits must be positive"))
+		case limits.MinLimit > limits.InitialLimit || limits.InitialLimit > limits.MaxLimit:
+			errs = append(errs, errors.New("gateway.load_shedding requires min_limit <= initial_limit <= max_limit"))
+		}
+	}
+
 	if len(c.Gateway.Routes) == 0 {
 		errs = append(errs, errors.New("gateway.routes must contain at least one route"))
 	}

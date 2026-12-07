@@ -112,6 +112,8 @@ The image builds both the gateway and the demo upstream. Compose runs one gatewa
   - `gateway_requests_total{route}`
   - `gateway_upstream_requests_total{route,upstream,result}`
   - `gateway_upstream_duration_seconds{route,upstream}` histogram
+  - load shedding metrics from zerohttp: `loadshed_admitted_total`,
+    `loadshed_rejected_total`, `loadshed_limit`, `loadshed_in_flight`, and more
   - zerohttp's default middleware metrics
 - OpenTelemetry spans for inbound requests, with `traceparent` propagated to upstreams
 
