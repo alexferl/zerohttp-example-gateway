@@ -1,0 +1,6 @@
+.git
+.github
+config.yaml
+coverage.out
+coverage-unit.txt
+*.test

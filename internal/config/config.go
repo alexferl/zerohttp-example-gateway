@@ -1,0 +1,327 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/pflag"
+	"github.com/spf13/viper"
+)
+
+// Config is the gateway configuration.
+type Config struct {
+	Server  ServerConfig  `mapstructure:"server"`
+	Metrics MetricsConfig `mapstructure:"metrics"`
+	Gateway GatewayConfig `mapstructure:"gateway"`
+	// Healthcheck is set by the --healthcheck flag and is not read from the
+	// config file.
+	Healthcheck bool `mapstructure:"-"`
+}
+
+// ServerConfig holds HTTP server configuration.
+type ServerConfig struct {
+	BindAddr        string        `mapstructure:"bind_addr"`
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
+}
+
+// MetricsConfig holds Prometheus metrics configuration.
+type MetricsConfig struct {
+	Addr string `mapstructure:"addr"`
+}
+
+// GatewayConfig holds routing and resilience configuration.
+type GatewayConfig struct {
+	LoadShedding LoadSheddingConfig `mapstructure:"load_shedding"`
+	Routes       []RouteConfig      `mapstructure:"routes"`
+}
+
+// LoadSheddingConfig configures adaptive load shedding.
+type LoadSheddingConfig struct {
+	Enabled      bool `mapstructure:"enabled"`
+	InitialLimit int  `mapstructure:"initial_limit"`
+	MinLimit     int  `mapstructure:"min_limit"`
+	MaxLimit     int  `mapstructure:"max_limit"`
+}
+
+// RouteConfig maps a host/path to an upstream pool with per-route policies.
+type RouteConfig struct {
+	Name           string               `mapstructure:"name"`
+	Host           string               `mapstructure:"host"`
+	Path           string               `mapstructure:"path"`
+	Upstreams      []string             `mapstructure:"upstreams"`
+	LoadBalancer   string               `mapstructure:"load_balancer"`
+	StripPrefix    string               `mapstructure:"strip_prefix"`
+	HealthCheck    HealthCheckConfig    `mapstructure:"health_check"`
+	Timeout        time.Duration        `mapstructure:"timeout"`
+	RateLimit      RateLimitConfig      `mapstructure:"rate_limit"`
+	CircuitBreaker CircuitBreakerConfig `mapstructure:"circuit_breaker"`
+}
+
+// HealthCheckConfig configures upstream health checking.
+type HealthCheckConfig struct {
+	Interval time.Duration `mapstructure:"interval"`
+	Timeout  time.Duration `mapstructure:"timeout"`
+	Path     string        `mapstructure:"path"`
+}
+
+// RateLimitConfig configures per-route rate limiting.
+type RateLimitConfig struct {
+	Enabled bool          `mapstructure:"enabled"`
+	Rate    int           `mapstructure:"rate"`
+	Window  time.Duration `mapstructure:"window"`
+}
+
+// CircuitBreakerConfig configures the per-route circuit breaker.
+type CircuitBreakerConfig struct {
+	Enabled          bool          `mapstructure:"enabled"`
+	FailureThreshold int           `mapstructure:"failure_threshold"`
+	RecoveryTimeout  time.Duration `mapstructure:"recovery_timeout"`
+	SuccessThreshold int           `mapstructure:"success_threshold"`
+}
+
+const (
+	defaultBindAddr         = ":8080"
+	defaultShutdownTimeout  = 30 * time.Second
+	defaultMetricsAddr      = "127.0.0.1:9090"
+	defaultRouteTimeout     = 30 * time.Second
+	defaultHealthInterval   = 10 * time.Second
+	defaultHealthTimeout    = 2 * time.Second
+	defaultHealthPath       = "/health"
+	defaultRate             = 100
+	defaultRateWindow       = time.Minute
+	defaultFailureThreshold = 5
+	defaultRecoveryTimeout  = 30 * time.Second
+	defaultSuccessThreshold = 3
+)
+
+// Default returns the default configuration.
+func Default() *Config {
+	return &Config{
+		Server: ServerConfig{
+			BindAddr:        defaultBindAddr,
+			ShutdownTimeout: defaultShutdownTimeout,
+		},
+		Metrics: MetricsConfig{
+			Addr: defaultMetricsAddr,
+		},
+		Gateway: GatewayConfig{
+			LoadShedding: LoadSheddingConfig{
+				Enabled:      true,
+				InitialLimit: 100,
+				MinLimit:     10,
+				MaxLimit:     1000,
+			},
+		},
+	}
+}
+
+// Load reads configuration from CLI flags, environment variables, and an
+// optional config file. Priority: flags > env > file > defaults.
+//
+// Environment variables use the GATEWAY_ prefix and the dotted config path with
+// dots replaced by underscores, for example GATEWAY_SERVER_BIND_ADDR.
+func Load() (*Config, error) {
+	cfg := Default()
+
+	fs := pflag.NewFlagSet("gateway", pflag.ContinueOnError)
+	fs.String("bind-addr", cfg.Server.BindAddr, "HTTP server address")
+	fs.Duration("shutdown-timeout", cfg.Server.ShutdownTimeout, "Shutdown timeout")
+	fs.String("metrics-addr", cfg.Metrics.Addr, "Prometheus metrics listener address")
+	fs.String("config", "", "Path to config file (default: ./config.yaml)")
+	fs.Bool("healthcheck", false, "Check the local /livez endpoint and exit")
+
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		return nil, err
+	}
+	cfg.Healthcheck, _ = fs.GetBool("healthcheck")
+
+	v := viper.New()
+	v.SetEnvPrefix("GATEWAY")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	setViperDefaults(v, cfg)
+
+	bindings := map[string]string{
+		"server.bind_addr":        "bind-addr",
+		"server.shutdown_timeout": "shutdown-timeout",
+		"metrics.addr":            "metrics-addr",
+	}
+	for key, name := range bindings {
+		if err := v.BindPFlag(key, fs.Lookup(name)); err != nil {
+			return nil, fmt.Errorf("bind flag %s: %w", name, err)
+		}
+	}
+
+	if path, _ := fs.GetString("config"); path != "" {
+		v.SetConfigFile(path)
+		if err := v.ReadInConfig(); err != nil {
+			return nil, fmt.Errorf("read config file %q: %w", path, err)
+		}
+	} else {
+		v.SetConfigName("config")
+		v.SetConfigType("yaml")
+		v.AddConfigPath(".")
+		if err := v.ReadInConfig(); err != nil {
+			var notFound viper.ConfigFileNotFoundError
+			if !errors.As(err, &notFound) {
+				return nil, fmt.Errorf("read config file: %w", err)
+			}
+		}
+	}
+
+	if err := v.Unmarshal(cfg); err != nil {
+		return nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+	cfg.applyDefaults()
+
+	// The healthcheck mode only needs the bind address to probe and must work
+	// in containers without a gateway config file.
+	if cfg.Healthcheck {
+		return cfg, nil
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func setViperDefaults(v *viper.Viper, cfg *Config) {
+	v.SetDefault("server.bind_addr", cfg.Server.BindAddr)
+	v.SetDefault("server.shutdown_timeout", cfg.Server.ShutdownTimeout)
+	v.SetDefault("metrics.addr", cfg.Metrics.Addr)
+
+	v.SetDefault("gateway.load_shedding.enabled", cfg.Gateway.LoadShedding.Enabled)
+	v.SetDefault("gateway.load_shedding.initial_limit", cfg.Gateway.LoadShedding.InitialLimit)
+	v.SetDefault("gateway.load_shedding.min_limit", cfg.Gateway.LoadShedding.MinLimit)
+	v.SetDefault("gateway.load_shedding.max_limit", cfg.Gateway.LoadShedding.MaxLimit)
+}
+
+// applyDefaults fills in route-level defaults for values left unset.
+func (c *Config) applyDefaults() {
+	if c.Server.BindAddr == "" {
+		c.Server.BindAddr = defaultBindAddr
+	}
+	if c.Server.ShutdownTimeout <= 0 {
+		c.Server.ShutdownTimeout = defaultShutdownTimeout
+	}
+	if c.Metrics.Addr == "" {
+		c.Metrics.Addr = defaultMetricsAddr
+	}
+
+	for i := range c.Gateway.Routes {
+		r := &c.Gateway.Routes[i]
+		if r.LoadBalancer == "" {
+			r.LoadBalancer = "round_robin"
+		}
+		if r.Timeout <= 0 {
+			r.Timeout = defaultRouteTimeout
+		}
+		if r.HealthCheck.Interval <= 0 {
+			r.HealthCheck.Interval = defaultHealthInterval
+		}
+		if r.HealthCheck.Timeout <= 0 {
+			r.HealthCheck.Timeout = defaultHealthTimeout
+		}
+		if r.HealthCheck.Path == "" {
+			r.HealthCheck.Path = defaultHealthPath
+		}
+		if r.RateLimit.Rate <= 0 {
+			r.RateLimit.Rate = defaultRate
+		}
+		if r.RateLimit.Window <= 0 {
+			r.RateLimit.Window = defaultRateWindow
+		}
+		if r.CircuitBreaker.FailureThreshold <= 0 {
+			r.CircuitBreaker.FailureThreshold = defaultFailureThreshold
+		}
+		if r.CircuitBreaker.RecoveryTimeout <= 0 {
+			r.CircuitBreaker.RecoveryTimeout = defaultRecoveryTimeout
+		}
+		if r.CircuitBreaker.SuccessThreshold <= 0 {
+			r.CircuitBreaker.SuccessThreshold = defaultSuccessThreshold
+		}
+	}
+}
+
+// Validate checks that the configuration is internally consistent.
+func (c *Config) Validate() error {
+	var errs []error
+
+	if c.Server.BindAddr == "" {
+		errs = append(errs, errors.New("server.bind_addr is required"))
+	}
+	if c.Server.ShutdownTimeout <= 0 {
+		errs = append(errs, errors.New("server.shutdown_timeout must be positive"))
+	}
+	if c.Metrics.Addr == "" {
+		errs = append(errs, errors.New("metrics.addr is required"))
+	}
+
+	if len(c.Gateway.Routes) == 0 {
+		errs = append(errs, errors.New("gateway.routes must contain at least one route"))
+	}
+
+	names := make(map[string]struct{}, len(c.Gateway.Routes))
+	type routeKey struct{ host, path string }
+	seen := make(map[routeKey]struct{}, len(c.Gateway.Routes))
+
+	for i, r := range c.Gateway.Routes {
+		prefix := fmt.Sprintf("gateway.routes[%d]", i)
+		if r.Name == "" {
+			errs = append(errs, fmt.Errorf("%s.name is required", prefix))
+		} else if _, ok := names[r.Name]; ok {
+			errs = append(errs, fmt.Errorf("%s.name %q is duplicated", prefix, r.Name))
+		} else {
+			names[r.Name] = struct{}{}
+		}
+
+		if !strings.HasPrefix(r.Path, "/") {
+			errs = append(errs, fmt.Errorf("%s.path must start with /", prefix))
+		}
+		if r.Host != "" && (strings.Contains(r.Host, "/") || strings.Contains(r.Host, "://")) {
+			errs = append(errs, fmt.Errorf("%s.host must be a host name without scheme or path", prefix))
+		}
+
+		key := routeKey{host: strings.ToLower(r.Host), path: r.Path}
+		if _, ok := seen[key]; ok {
+			errs = append(errs, fmt.Errorf("%s duplicates host %q and path %q", prefix, r.Host, r.Path))
+		}
+		seen[key] = struct{}{}
+
+		if len(r.Upstreams) == 0 {
+			errs = append(errs, fmt.Errorf("%s.upstreams must contain at least one URL", prefix))
+		}
+		for _, upstream := range r.Upstreams {
+			u, err := url.Parse(upstream)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				errs = append(errs, fmt.Errorf("%s.upstreams contains invalid URL %q", prefix, upstream))
+			}
+		}
+
+		switch r.LoadBalancer {
+		case "round_robin", "random", "least_connections":
+		default:
+			errs = append(errs, fmt.Errorf("%s.load_balancer must be one of round_robin, random, least_connections", prefix))
+		}
+
+		if r.Timeout <= 0 {
+			errs = append(errs, fmt.Errorf("%s.timeout must be positive", prefix))
+		}
+		if r.HealthCheck.Interval <= 0 || r.HealthCheck.Timeout <= 0 {
+			errs = append(errs, fmt.Errorf("%s.health_check interval and timeout must be positive", prefix))
+		}
+		if r.RateLimit.Enabled && (r.RateLimit.Rate <= 0 || r.RateLimit.Window <= 0) {
+			errs = append(errs, fmt.Errorf("%s.rate_limit rate and window must be positive", prefix))
+		}
+		if r.CircuitBreaker.Enabled && (r.CircuitBreaker.FailureThreshold <= 0 || r.CircuitBreaker.RecoveryTimeout <= 0) {
+			errs = append(errs, fmt.Errorf("%s.circuit_breaker thresholds must be positive", prefix))
+		}
+	}
+
+	return errors.Join(errs...)
+}

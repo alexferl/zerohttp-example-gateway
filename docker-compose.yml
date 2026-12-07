@@ -1,0 +1,22 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    volumes:
+      - ./config.docker.yaml:/config.yaml:ro
+    command: ["--config", "/config.yaml"]
+    depends_on:
+      - upstream-a
+      - upstream-b
+
+  upstream-a:
+    build: .
+    entrypoint: ["/upstream"]
+    command: ["--bind-addr", ":8080", "--name", "upstream-a"]
+
+  upstream-b:
+    build: .
+    entrypoint: ["/upstream"]
+    command: ["--bind-addr", ":8080", "--name", "upstream-b"]
