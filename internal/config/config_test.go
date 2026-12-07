@@ -1,0 +1,190 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/alexferl/zerohttp/zhtest"
+)
+
+const validConfig = `
+server:
+  bind_addr: "127.0.0.1:9099"
+  shutdown_timeout: 10s
+metrics:
+  addr: "127.0.0.1:9091"
+gateway:
+  routes:
+    - name: users
+      path: /users
+      upstreams:
+        - http://localhost:8081
+        - http://localhost:8082
+      timeout: 5s
+      rate_limit:
+        enabled: true
+        rate: 10
+        window: 1m
+      circuit_breaker:
+        enabled: true
+`
+
+func withArgs(t *testing.T, args ...string) {
+	t.Helper()
+	old := os.Args
+	os.Args = args
+	t.Cleanup(func() { os.Args = old })
+}
+
+func withConfigFile(t *testing.T, content string) {
+	t.Helper()
+	dir := t.TempDir()
+	zhtest.AssertNoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600))
+	t.Chdir(dir)
+}
+
+func TestDefault(t *testing.T) {
+	cfg := Default()
+
+	zhtest.AssertEqual(t, ":8080", cfg.Server.BindAddr)
+	zhtest.AssertEqual(t, 30*time.Second, cfg.Server.ShutdownTimeout)
+	zhtest.AssertEqual(t, "127.0.0.1:9090", cfg.Metrics.Addr)
+	zhtest.AssertTrue(t, cfg.Gateway.LoadShedding.Enabled)
+	zhtest.AssertEqual(t, 100, cfg.Gateway.LoadShedding.InitialLimit)
+	zhtest.AssertEqual(t, 10, cfg.Gateway.LoadShedding.MinLimit)
+	zhtest.AssertEqual(t, 1000, cfg.Gateway.LoadShedding.MaxLimit)
+}
+
+func TestLoad_ConfigFile(t *testing.T) {
+	withConfigFile(t, validConfig)
+	withArgs(t, "gateway")
+
+	cfg, err := Load()
+	zhtest.AssertNoError(t, err)
+
+	zhtest.AssertEqual(t, "127.0.0.1:9099", cfg.Server.BindAddr)
+	zhtest.AssertEqual(t, 10*time.Second, cfg.Server.ShutdownTimeout)
+	zhtest.AssertEqual(t, "127.0.0.1:9091", cfg.Metrics.Addr)
+	zhtest.AssertEqual(t, 1, len(cfg.Gateway.Routes))
+
+	route := cfg.Gateway.Routes[0]
+	zhtest.AssertEqual(t, "users", route.Name)
+	zhtest.AssertEqual(t, "/users", route.Path)
+	zhtest.AssertEqual(t, 2, len(route.Upstreams))
+	zhtest.AssertEqual(t, 5*time.Second, route.Timeout)
+	zhtest.AssertEqual(t, 10, route.RateLimit.Rate)
+	zhtest.AssertEqual(t, time.Minute, route.RateLimit.Window)
+
+	// Route-level defaults are applied after unmarshalling.
+	zhtest.AssertEqual(t, "round_robin", route.LoadBalancer)
+	zhtest.AssertEqual(t, 10*time.Second, route.HealthCheck.Interval)
+	zhtest.AssertEqual(t, 2*time.Second, route.HealthCheck.Timeout)
+	zhtest.AssertEqual(t, "/health", route.HealthCheck.Path)
+	zhtest.AssertEqual(t, 5, route.CircuitBreaker.FailureThreshold)
+	zhtest.AssertEqual(t, 30*time.Second, route.CircuitBreaker.RecoveryTimeout)
+	zhtest.AssertEqual(t, 3, route.CircuitBreaker.SuccessThreshold)
+}
+
+func TestLoad_FlagsOverrideFile(t *testing.T) {
+	withConfigFile(t, validConfig)
+	withArgs(t, "gateway", "--bind-addr", "0.0.0.0:8080", "--metrics-addr", "0.0.0.0:9092")
+
+	cfg, err := Load()
+	zhtest.AssertNoError(t, err)
+
+	zhtest.AssertEqual(t, "0.0.0.0:8080", cfg.Server.BindAddr)
+	zhtest.AssertEqual(t, "0.0.0.0:9092", cfg.Metrics.Addr)
+}
+
+func TestLoad_EnvOverridesFile(t *testing.T) {
+	withConfigFile(t, validConfig)
+	withArgs(t, "gateway")
+	t.Setenv("GATEWAY_SERVER_BIND_ADDR", "0.0.0.0:7777")
+
+	cfg, err := Load()
+	zhtest.AssertNoError(t, err)
+
+	zhtest.AssertEqual(t, "0.0.0.0:7777", cfg.Server.BindAddr)
+}
+
+func TestLoad_ExplicitConfigPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gateway.yaml")
+	zhtest.AssertNoError(t, os.WriteFile(path, []byte(validConfig), 0o600))
+	withArgs(t, "gateway", "--config", path)
+
+	cfg, err := Load()
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertEqual(t, "127.0.0.1:9099", cfg.Server.BindAddr)
+}
+
+func TestLoad_RequiresRoutes(t *testing.T) {
+	withArgs(t, "gateway", "--bind-addr", "127.0.0.1:8080")
+
+	_, err := Load()
+	zhtest.AssertError(t, err)
+	zhtest.AssertErrorContains(t, err, "at least one route")
+}
+
+func TestLoad_InvalidRoutes(t *testing.T) {
+	tests := []struct {
+		name    string
+		route   string
+		errPart string
+	}{
+		{
+			name:    "missing name",
+			route:   "path: /users\n      upstreams: [http://localhost:8081]",
+			errPart: "name is required",
+		},
+		{
+			name:    "bad path",
+			route:   "name: users\n      path: users\n      upstreams: [http://localhost:8081]",
+			errPart: "must start with /",
+		},
+		{
+			name:    "bad upstream",
+			route:   "name: users\n      path: /users\n      upstreams: [localhost:8081]",
+			errPart: "invalid URL",
+		},
+		{
+			name:    "bad load balancer",
+			route:   "name: users\n      path: /users\n      upstreams: [http://localhost:8081]\n      load_balancer: sticky",
+			errPart: "load_balancer",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := "gateway:\n  routes:\n    - " + tt.route + "\n"
+			withConfigFile(t, content)
+			withArgs(t, "gateway")
+
+			_, err := Load()
+			zhtest.AssertError(t, err)
+			zhtest.AssertErrorContains(t, err, tt.errPart)
+		})
+	}
+}
+
+func TestLoad_DuplicateRoute(t *testing.T) {
+	content := `
+gateway:
+  routes:
+    - name: users
+      path: /users
+      upstreams: [http://localhost:8081]
+    - name: users
+      path: /users
+      upstreams: [http://localhost:8082]
+`
+	withConfigFile(t, content)
+	withArgs(t, "gateway")
+
+	_, err := Load()
+	zhtest.AssertError(t, err)
+	zhtest.AssertErrorContains(t, err, "duplicated")
+	zhtest.AssertErrorContains(t, err, "duplicates host")
+}
