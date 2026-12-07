@@ -3,5 +3,5 @@
 coverage.out
 coverage-unit.txt
 *.test
-config.yaml
+config.toml
 .idea/

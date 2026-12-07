@@ -11,7 +11,7 @@ help:
 	@echo "make audit"
 	@echo "	run dependency and vulnerability checks"
 	@echo "make run"
-	@echo "	run the gateway with config.example.yaml"
+	@echo "	run the gateway with config.example.toml"
 	@echo "make run-upstream-a"
 	@echo "	run the first demo upstream on :8081"
 	@echo "make run-upstream-b"
@@ -39,7 +39,7 @@ audit:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 run:
-	go run ./cmd/gateway --config config.example.yaml
+	go run ./cmd/gateway --config config.example.toml
 
 run-upstream-a:
 	go run ./cmd/upstream --bind-addr :8081 --name upstream-a

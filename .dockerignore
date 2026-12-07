@@ -1,6 +1,6 @@
 .git
 .github
-config.yaml
+config.toml
 coverage.out
 coverage-unit.txt
 *.test
