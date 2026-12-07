@@ -36,7 +36,7 @@ go run ./cmd/upstream --bind-addr :8081 --name upstream-a
 go run ./cmd/upstream --bind-addr :8082 --name upstream-b
 
 # terminal 3
-go run ./cmd/gateway --config config.example.yaml
+go run ./cmd/gateway --config config.example.toml
 ```
 
 ```bash
@@ -54,7 +54,7 @@ curl -si localhost:8080/internal               # 401 without the key
 Demo the resilience policies with the upstream's query parameters:
 
 ```bash
-# Request timeout (route timeout is 5s in config.example.yaml)
+# Request timeout (route timeout is 5s in config.example.toml)
 curl -si 'localhost:8080/users?delay=6s'
 
 # Simulated upstream failures; the circuit breaker opens after 5
@@ -70,7 +70,7 @@ curl -si 'localhost:8080/users?fail=1'         # 503 once the breaker is open
 
 ## Configuration
 
-See [`config.example.yaml`](config.example.yaml). Routes are matched in order. `path` is a prefix on segment boundaries (`/users` matches `/users` and `/users/123`, but not `/users-admin`), and an optional `host` scopes a route to a hostname.
+Configuration is TOML; `--config` requires a `.toml` file. See [`config.example.toml`](config.example.toml). Routes are matched in order. `path` is a prefix on segment boundaries (`/users` matches `/users` and `/users/123`, but not `/users-admin`), and an optional `host` scopes a route to a hostname.
 
 | Key | Description | Default |
 |---|---|---|

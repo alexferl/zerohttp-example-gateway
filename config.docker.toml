@@ -1,0 +1,60 @@
+[server]
+bind_addr = "0.0.0.0:8080"
+shutdown_timeout = "30s"
+
+[metrics]
+addr = "0.0.0.0:9090"
+
+[tracer]
+enabled = true
+endpoint = "jaeger:4317"
+insecure = true
+
+[gateway.load_shedding]
+enabled = true
+
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://upstream-a:8080"
+weight = 9
+
+[[gateway.routes.upstreams]]
+url = "http://upstream-b:8080"
+weight = 1
+
+[gateway.routes.health_check]
+interval = "5s"
+timeout = "2s"
+path = "/health"
+
+[gateway.routes.rate_limit]
+enabled = true
+rate = 100
+window = "1m"
+
+[gateway.routes.circuit_breaker]
+enabled = true
+
+[[gateway.routes]]
+name = "orders"
+path = "/orders"
+
+[[gateway.routes.upstreams]]
+url = "http://upstream-a:8080"
+
+[[gateway.routes]]
+name = "internal"
+path = "/internal"
+
+[[gateway.routes.upstreams]]
+url = "http://upstream-a:8080"
+
+[gateway.routes.auth]
+type = "api_key"
+
+[gateway.routes.auth.api_key]
+header = "X-API-Key"
+keys = ["dev-internal-key"]

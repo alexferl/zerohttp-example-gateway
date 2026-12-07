@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -183,7 +184,7 @@ func Load() (*Config, error) {
 	fs.String("bind-addr", cfg.Server.BindAddr, "HTTP server address")
 	fs.Duration("shutdown-timeout", cfg.Server.ShutdownTimeout, "Shutdown timeout")
 	fs.String("metrics-addr", cfg.Metrics.Addr, "Prometheus metrics listener address")
-	fs.String("config", "", "Path to config file (default: ./config.yaml)")
+	fs.String("config", "", "Path to config file (default: ./config.toml)")
 	fs.Bool("healthcheck", false, "Check the local /livez endpoint and exit")
 
 	if err := fs.Parse(os.Args[1:]); err != nil {
@@ -195,6 +196,7 @@ func Load() (*Config, error) {
 	v.SetEnvPrefix("GATEWAY")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
+	v.SetConfigType("toml")
 	setViperDefaults(v, cfg)
 
 	bindings := map[string]string{
@@ -209,13 +211,15 @@ func Load() (*Config, error) {
 	}
 
 	if path, _ := fs.GetString("config"); path != "" {
+		if ext := strings.ToLower(filepath.Ext(path)); ext != ".toml" {
+			return nil, fmt.Errorf("config file %q must have a .toml extension", path)
+		}
 		v.SetConfigFile(path)
 		if err := v.ReadInConfig(); err != nil {
 			return nil, fmt.Errorf("read config file %q: %w", path, err)
 		}
 	} else {
 		v.SetConfigName("config")
-		v.SetConfigType("yaml")
 		v.AddConfigPath(".")
 		if err := v.ReadInConfig(); err != nil {
 			var notFound viper.ConfigFileNotFoundError

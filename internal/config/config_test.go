@@ -10,26 +10,32 @@ import (
 )
 
 const validConfig = `
-server:
-  bind_addr: "127.0.0.1:9099"
-  shutdown_timeout: 10s
-metrics:
-  addr: "127.0.0.1:9091"
-gateway:
-  routes:
-    - name: users
-      path: /users
-      upstreams:
-        - url: http://localhost:8081
-          weight: 3
-        - url: http://localhost:8082
-      timeout: 5s
-      rate_limit:
-        enabled: true
-        rate: 10
-        window: 1m
-      circuit_breaker:
-        enabled: true
+[server]
+bind_addr = "127.0.0.1:9099"
+shutdown_timeout = "10s"
+
+[metrics]
+addr = "127.0.0.1:9091"
+
+[[gateway.routes]]
+name = "users"
+path = "/users"
+timeout = "5s"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+weight = 3
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8082"
+
+[gateway.routes.rate_limit]
+enabled = true
+rate = 10
+window = "1m"
+
+[gateway.routes.circuit_breaker]
+enabled = true
 `
 
 func withArgs(t *testing.T, args ...string) {
@@ -42,7 +48,7 @@ func withArgs(t *testing.T, args ...string) {
 func withConfigFile(t *testing.T, content string) {
 	t.Helper()
 	dir := t.TempDir()
-	zhtest.AssertNoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600))
+	zhtest.AssertNoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600))
 	t.Chdir(dir)
 }
 
@@ -118,13 +124,34 @@ func TestLoad_EnvOverridesFile(t *testing.T) {
 
 func TestLoad_ExplicitConfigPath(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "gateway.yaml")
+	path := filepath.Join(dir, "gateway.toml")
 	zhtest.AssertNoError(t, os.WriteFile(path, []byte(validConfig), 0o600))
 	withArgs(t, "gateway", "--config", path)
 
 	cfg, err := Load()
 	zhtest.AssertNoError(t, err)
 	zhtest.AssertEqual(t, "127.0.0.1:9099", cfg.Server.BindAddr)
+}
+
+func TestLoad_ShippedConfigFiles(t *testing.T) {
+	for _, name := range []string{"config.example.toml", "config.docker.toml"} {
+		t.Run(name, func(t *testing.T) {
+			withArgs(t, "gateway", "--config", filepath.Join("..", "..", name))
+
+			cfg, err := Load()
+			zhtest.AssertNoError(t, err)
+			zhtest.AssertNotEmpty(t, cfg.Server.BindAddr)
+		})
+	}
+}
+
+func TestLoad_RejectsNonTOMLConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	zhtest.AssertNoError(t, os.WriteFile(path, []byte("server:\n  bind_addr: :8080\n"), 0o600))
+	withArgs(t, "gateway", "--config", path)
+
+	_, err := Load()
+	zhtest.AssertErrorContains(t, err, ".toml")
 }
 
 func TestLoad_RequiresRoutes(t *testing.T) {
@@ -138,50 +165,107 @@ func TestLoad_RequiresRoutes(t *testing.T) {
 func TestLoad_InvalidRoutes(t *testing.T) {
 	tests := []struct {
 		name    string
-		route   string
+		content string
 		errPart string
 	}{
 		{
-			name:    "missing name",
-			route:   "path: /users\n      upstreams:\n        - url: http://localhost:8081",
+			name: "missing name",
+			content: `
+[[gateway.routes]]
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+`,
 			errPart: "name is required",
 		},
 		{
-			name:    "bad path",
-			route:   "name: users\n      path: users\n      upstreams:\n        - url: http://localhost:8081",
+			name: "bad path",
+			content: `
+[[gateway.routes]]
+name = "users"
+path = "users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+`,
 			errPart: "must start with /",
 		},
 		{
-			name:    "bad upstream",
-			route:   "name: users\n      path: /users\n      upstreams:\n        - url: localhost:8081",
+			name: "bad upstream",
+			content: `
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "localhost:8081"
+`,
 			errPart: "invalid URL",
 		},
 		{
-			name:    "bad load balancer",
-			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      load_balancer: sticky",
+			name: "bad load balancer",
+			content: `
+[[gateway.routes]]
+name = "users"
+path = "/users"
+load_balancer = "sticky"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+`,
 			errPart: "load_balancer",
 		},
 		{
-			name:    "jwt without key material",
-			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      auth:\n        type: jwt",
+			name: "jwt without key material",
+			content: `
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[gateway.routes.auth]
+type = "jwt"
+`,
 			errPart: "exactly one of secret or jwks_file",
 		},
 		{
-			name:    "api key without keys",
-			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      auth:\n        type: api_key",
+			name: "api key without keys",
+			content: `
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[gateway.routes.auth]
+type = "api_key"
+`,
 			errPart: "must contain at least one key",
 		},
 		{
-			name:    "unknown auth type",
-			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      auth:\n        type: oauth",
+			name: "unknown auth type",
+			content: `
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[gateway.routes.auth]
+type = "oauth"
+`,
 			errPart: "auth.type",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			content := "gateway:\n  routes:\n    - " + tt.route + "\n"
-			withConfigFile(t, content)
+			withConfigFile(t, tt.content)
 			withArgs(t, "gateway")
 
 			_, err := Load()
@@ -193,24 +277,31 @@ func TestLoad_InvalidRoutes(t *testing.T) {
 
 func TestLoad_AuthDefaults(t *testing.T) {
 	content := `
-gateway:
-  routes:
-    - name: internal
-      path: /internal
-      upstreams:
-        - url: http://localhost:8081
-      auth:
-        type: api_key
-        api_key:
-          keys: [secret]
-    - name: jwt
-      path: /jwt
-      upstreams:
-        - url: http://localhost:8081
-      auth:
-        type: jwt
-        jwt:
-          secret: top-secret
+[[gateway.routes]]
+name = "internal"
+path = "/internal"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[gateway.routes.auth]
+type = "api_key"
+
+[gateway.routes.auth.api_key]
+keys = ["secret"]
+
+[[gateway.routes]]
+name = "jwt"
+path = "/jwt"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[gateway.routes.auth]
+type = "jwt"
+
+[gateway.routes.auth.jwt]
+secret = "top-secret"
 `
 	withConfigFile(t, content)
 	withArgs(t, "gateway")
@@ -225,17 +316,18 @@ gateway:
 
 func TestLoad_InvalidLoadShedding(t *testing.T) {
 	content := `
-gateway:
-  load_shedding:
-    enabled: true
-    initial_limit: 5
-    min_limit: 10
-    max_limit: 20
-  routes:
-    - name: users
-      path: /users
-      upstreams:
-        - url: http://localhost:8081
+[gateway.load_shedding]
+enabled = true
+initial_limit = 5
+min_limit = 10
+max_limit = 20
+
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
 `
 	withConfigFile(t, content)
 	withArgs(t, "gateway")
@@ -247,16 +339,19 @@ gateway:
 
 func TestLoad_DuplicateRoute(t *testing.T) {
 	content := `
-gateway:
-  routes:
-    - name: users
-      path: /users
-      upstreams:
-        - url: http://localhost:8081
-    - name: users
-      path: /users
-      upstreams:
-        - url: http://localhost:8082
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[[gateway.routes]]
+name = "users"
+path = "/users"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8082"
 `
 	withConfigFile(t, content)
 	withArgs(t, "gateway")

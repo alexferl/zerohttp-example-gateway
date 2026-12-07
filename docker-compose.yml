@@ -5,8 +5,8 @@ services:
       - "8080:8080"
       - "9090:9090"
     volumes:
-      - ./config.docker.yaml:/config.yaml:ro
-    command: ["--config", "/config.yaml"]
+      - ./config.docker.toml:/config.toml:ro
+    command: ["--config", "/config.toml"]
     depends_on:
       - upstream-a
       - upstream-b

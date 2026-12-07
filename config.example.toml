@@ -1,0 +1,88 @@
+[server]
+bind_addr = ":8080"
+shutdown_timeout = "30s"
+
+[metrics]
+addr = "127.0.0.1:9090"
+
+[tracer]
+enabled = false
+endpoint = "localhost:4317"
+insecure = true
+
+[gateway.load_shedding]
+enabled = true
+initial_limit = 100
+min_limit = 10
+max_limit = 1000
+
+[[gateway.routes]]
+name = "users"
+path = "/users"
+load_balancer = "round_robin"
+timeout = "5s"
+set_headers = { "X-Environment" = "development" }
+
+# Weights split traffic 90/10 between the two upstreams, which is useful for
+# canary rollouts. Both must be healthy.
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+weight = 9
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8082"
+weight = 1
+
+[gateway.routes.health_check]
+interval = "10s"
+timeout = "2s"
+path = "/health"
+
+[gateway.routes.rate_limit]
+enabled = true
+rate = 100
+window = "1m"
+
+[gateway.routes.circuit_breaker]
+enabled = true
+failure_threshold = 5
+recovery_timeout = "30s"
+success_threshold = 3
+
+[[gateway.routes]]
+name = "orders"
+path = "/orders"
+timeout = "10s"
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[[gateway.routes]]
+name = "internal"
+path = "/internal"
+remove_headers = ["X-Debug"]
+
+[[gateway.routes.upstreams]]
+url = "http://localhost:8081"
+
+[gateway.routes.auth]
+type = "api_key"
+
+[gateway.routes.auth.api_key]
+header = "X-API-Key"
+keys = ["dev-internal-key"]
+
+# A JWT-protected route. Tokens are validated with a shared HS256 secret,
+# or with a JWKS file of ES256 public keys.
+# [[gateway.routes]]
+# name = "secure"
+# path = "/secure"
+#
+# [[gateway.routes.upstreams]]
+# url = "http://localhost:8081"
+#
+# [gateway.routes.auth]
+# type = "jwt"
+#
+# [gateway.routes.auth.jwt]
+# secret = "change-me-in-production"
