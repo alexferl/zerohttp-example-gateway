@@ -12,9 +12,13 @@ import (
 	"time"
 
 	zh "github.com/alexferl/zerohttp"
+	zctracer "github.com/alexferl/zerohttp-contrib/middleware/tracer"
 	"github.com/alexferl/zerohttp/healthcheck"
 	"github.com/alexferl/zerohttp/metrics"
 	"github.com/alexferl/zerohttp/middleware/loadshed"
+	"github.com/alexferl/zerohttp/middleware/tracer"
+	"github.com/alexferl/zerohttp/trace"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/alexferl/zerohttp-example-gateway/internal/config"
 	"github.com/alexferl/zerohttp-example-gateway/internal/gateway"
@@ -36,13 +40,26 @@ func main() {
 }
 
 func run(cfg *config.Config) error {
-	gw, err := gateway.New(cfg.Gateway)
+	tracerImpl, shutdownTracer, err := setupTracer(cfg)
+	if err != nil {
+		return err
+	}
+	defer shutdownTracer()
+
+	var transport http.RoundTripper
+	if cfg.Tracer.Enabled {
+		transport = otelhttp.NewTransport(http.DefaultTransport)
+	} else {
+		transport = http.DefaultTransport
+	}
+
+	gw, err := gateway.New(cfg.Gateway, transport)
 	if err != nil {
 		return fmt.Errorf("build gateway: %w", err)
 	}
 	defer gw.Close()
 
-	app := newApp(cfg, gw)
+	app := newApp(cfg, gw, tracerImpl)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -62,11 +79,25 @@ func run(cfg *config.Config) error {
 	}
 }
 
+func setupTracer(cfg *config.Config) (trace.Tracer, func(), error) {
+	if !cfg.Tracer.Enabled {
+		return nil, func() {}, nil
+	}
+
+	tracerImpl, shutdown, err := zctracer.NewGRPCDefault(
+		context.Background(), "zerohttp-gateway", cfg.Tracer.Endpoint, cfg.Tracer.Insecure,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("setup tracer: %w", err)
+	}
+	return tracerImpl, shutdown, nil
+}
+
 // newApp wires the zerohttp server, observability, health checks, and the
 // gateway catch-all routes.
-func newApp(cfg *config.Config, gw http.Handler) *zh.Server {
+func newApp(cfg *config.Config, gw *gateway.Gateway, tracerImpl trace.Tracer) *zh.Server {
 	metricsAddr := cfg.Metrics.Addr
-	app := zh.New(zh.Config{
+	appCfg := zh.Config{
 		Server: &http.Server{Addr: cfg.Server.BindAddr},
 		Metrics: metrics.Config{
 			Enabled:       new(true),
@@ -74,7 +105,12 @@ func newApp(cfg *config.Config, gw http.Handler) *zh.Server {
 			ServerAddr:    &metricsAddr,
 			ExcludedPaths: []string{"/livez", "/readyz", "/startupz"},
 		},
-	})
+	}
+	if tracerImpl != nil {
+		appCfg.Tracer = tracer.Config{TracerField: tracerImpl}
+	}
+
+	app := zh.New(appCfg)
 
 	if cfg.Gateway.LoadShedding.Enabled {
 		app.Use(loadshed.New(loadshed.Config{
@@ -85,7 +121,9 @@ func newApp(cfg *config.Config, gw http.Handler) *zh.Server {
 		}))
 	}
 
-	healthcheck.New(app)
+	healthcheck.New(app, healthcheck.Config{
+		ReadinessHandler: readinessHandler(gw),
+	})
 
 	// The gateway owns every other path and method. GET also serves HEAD.
 	app.GET("/{path...}", gw)
@@ -97,6 +135,30 @@ func newApp(cfg *config.Config, gw http.Handler) *zh.Server {
 	app.CONNECT("/{path...}", gw)
 
 	return app
+}
+
+// readinessHandler reports ready only when every route has at least one
+// healthy upstream.
+func readinessHandler(gw *gateway.Gateway) zh.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+
+		statuses := gw.Status(ctx)
+		ready := len(statuses) > 0
+		for _, status := range statuses {
+			if !status.Healthy {
+				ready = false
+				break
+			}
+		}
+
+		code := http.StatusOK
+		if !ready {
+			code = http.StatusServiceUnavailable
+		}
+		return zh.R.JSON(w, code, zh.M{"ready": ready, "routes": statuses})
+	}
 }
 
 // probe checks the local liveness endpoint and returns a process exit code.

@@ -5,6 +5,11 @@ server:
 metrics:
   addr: "0.0.0.0:9090"
 
+tracer:
+  enabled: true
+  endpoint: "jaeger:4317"
+  insecure: true
+
 gateway:
   load_shedding:
     enabled: true
@@ -12,8 +17,10 @@ gateway:
     - name: users
       path: /users
       upstreams:
-        - http://upstream-a:8080
-        - http://upstream-b:8080
+        - url: http://upstream-a:8080
+          weight: 9
+        - url: http://upstream-b:8080
+          weight: 1
       health_check:
         interval: 5s
         timeout: 2s
@@ -27,4 +34,14 @@ gateway:
     - name: orders
       path: /orders
       upstreams:
-        - http://upstream-a:8080
+        - url: http://upstream-a:8080
+    - name: internal
+      path: /internal
+      upstreams:
+        - url: http://upstream-a:8080
+      auth:
+        type: api_key
+        api_key:
+          header: X-API-Key
+          keys:
+            - dev-internal-key

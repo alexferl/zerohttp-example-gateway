@@ -20,8 +20,9 @@ gateway:
     - name: users
       path: /users
       upstreams:
-        - http://localhost:8081
-        - http://localhost:8082
+        - url: http://localhost:8081
+          weight: 3
+        - url: http://localhost:8082
       timeout: 5s
       rate_limit:
         enabled: true
@@ -51,6 +52,8 @@ func TestDefault(t *testing.T) {
 	zhtest.AssertEqual(t, ":8080", cfg.Server.BindAddr)
 	zhtest.AssertEqual(t, 30*time.Second, cfg.Server.ShutdownTimeout)
 	zhtest.AssertEqual(t, "127.0.0.1:9090", cfg.Metrics.Addr)
+	zhtest.AssertFalse(t, cfg.Tracer.Enabled)
+	zhtest.AssertEqual(t, "localhost:4317", cfg.Tracer.Endpoint)
 	zhtest.AssertTrue(t, cfg.Gateway.LoadShedding.Enabled)
 	zhtest.AssertEqual(t, 100, cfg.Gateway.LoadShedding.InitialLimit)
 	zhtest.AssertEqual(t, 10, cfg.Gateway.LoadShedding.MinLimit)
@@ -73,12 +76,16 @@ func TestLoad_ConfigFile(t *testing.T) {
 	zhtest.AssertEqual(t, "users", route.Name)
 	zhtest.AssertEqual(t, "/users", route.Path)
 	zhtest.AssertEqual(t, 2, len(route.Upstreams))
+	zhtest.AssertEqual(t, "http://localhost:8081", route.Upstreams[0].URL)
+	zhtest.AssertEqual(t, 3, route.Upstreams[0].Weight)
+	zhtest.AssertEqual(t, 1, route.Upstreams[1].Weight)
 	zhtest.AssertEqual(t, 5*time.Second, route.Timeout)
 	zhtest.AssertEqual(t, 10, route.RateLimit.Rate)
 	zhtest.AssertEqual(t, time.Minute, route.RateLimit.Window)
 
 	// Route-level defaults are applied after unmarshalling.
 	zhtest.AssertEqual(t, "round_robin", route.LoadBalancer)
+	zhtest.AssertEqual(t, "none", route.Auth.Type)
 	zhtest.AssertEqual(t, 10*time.Second, route.HealthCheck.Interval)
 	zhtest.AssertEqual(t, 2*time.Second, route.HealthCheck.Timeout)
 	zhtest.AssertEqual(t, "/health", route.HealthCheck.Path)
@@ -136,23 +143,38 @@ func TestLoad_InvalidRoutes(t *testing.T) {
 	}{
 		{
 			name:    "missing name",
-			route:   "path: /users\n      upstreams: [http://localhost:8081]",
+			route:   "path: /users\n      upstreams:\n        - url: http://localhost:8081",
 			errPart: "name is required",
 		},
 		{
 			name:    "bad path",
-			route:   "name: users\n      path: users\n      upstreams: [http://localhost:8081]",
+			route:   "name: users\n      path: users\n      upstreams:\n        - url: http://localhost:8081",
 			errPart: "must start with /",
 		},
 		{
 			name:    "bad upstream",
-			route:   "name: users\n      path: /users\n      upstreams: [localhost:8081]",
+			route:   "name: users\n      path: /users\n      upstreams:\n        - url: localhost:8081",
 			errPart: "invalid URL",
 		},
 		{
 			name:    "bad load balancer",
-			route:   "name: users\n      path: /users\n      upstreams: [http://localhost:8081]\n      load_balancer: sticky",
+			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      load_balancer: sticky",
 			errPart: "load_balancer",
+		},
+		{
+			name:    "jwt without key material",
+			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      auth:\n        type: jwt",
+			errPart: "exactly one of secret or jwks_file",
+		},
+		{
+			name:    "api key without keys",
+			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      auth:\n        type: api_key",
+			errPart: "must contain at least one key",
+		},
+		{
+			name:    "unknown auth type",
+			route:   "name: users\n      path: /users\n      upstreams:\n        - url: http://localhost:8081\n      auth:\n        type: oauth",
+			errPart: "auth.type",
 		},
 	}
 
@@ -169,16 +191,50 @@ func TestLoad_InvalidRoutes(t *testing.T) {
 	}
 }
 
+func TestLoad_AuthDefaults(t *testing.T) {
+	content := `
+gateway:
+  routes:
+    - name: internal
+      path: /internal
+      upstreams:
+        - url: http://localhost:8081
+      auth:
+        type: api_key
+        api_key:
+          keys: [secret]
+    - name: jwt
+      path: /jwt
+      upstreams:
+        - url: http://localhost:8081
+      auth:
+        type: jwt
+        jwt:
+          secret: top-secret
+`
+	withConfigFile(t, content)
+	withArgs(t, "gateway")
+
+	cfg, err := Load()
+	zhtest.AssertNoError(t, err)
+
+	zhtest.AssertEqual(t, "X-API-Key", cfg.Gateway.Routes[0].Auth.APIKey.Header)
+	zhtest.AssertEqual(t, []string{"secret"}, cfg.Gateway.Routes[0].Auth.APIKey.Keys)
+	zhtest.AssertEqual(t, []string{"sub"}, cfg.Gateway.Routes[1].Auth.JWT.RequiredClaims)
+}
+
 func TestLoad_DuplicateRoute(t *testing.T) {
 	content := `
 gateway:
   routes:
     - name: users
       path: /users
-      upstreams: [http://localhost:8081]
+      upstreams:
+        - url: http://localhost:8081
     - name: users
       path: /users
-      upstreams: [http://localhost:8082]
+      upstreams:
+        - url: http://localhost:8082
 `
 	withConfigFile(t, content)
 	withArgs(t, "gateway")

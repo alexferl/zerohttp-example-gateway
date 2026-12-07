@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	zh "github.com/alexferl/zerohttp"
 	"github.com/alexferl/zerohttp/metrics"
@@ -12,6 +15,7 @@ import (
 	"github.com/alexferl/zerohttp/middleware/reverseproxy"
 	"github.com/alexferl/zerohttp/middleware/timeout"
 
+	"github.com/alexferl/zerohttp-example-gateway/internal/auth"
 	"github.com/alexferl/zerohttp-example-gateway/internal/config"
 )
 
@@ -21,22 +25,40 @@ type Gateway struct {
 }
 
 type route struct {
-	name    string
-	host    string
-	path    string
-	handler http.Handler
-	cleanup func()
+	name          string
+	host          string
+	path          string
+	upstreams     []config.UpstreamConfig
+	healthPath    string
+	healthTimeout time.Duration
+	handler       http.Handler
+	cleanup       func()
 }
 
 // New builds the route table from configuration. Each route gets its own
 // reverse proxy and policy chain, and the first matching route wins.
-func New(cfg config.GatewayConfig) (*Gateway, error) {
+//
+// transport is used for all upstream requests (metrics and tracing wrappers);
+// nil uses http.DefaultTransport.
+func New(cfg config.GatewayConfig, transport http.RoundTripper) (*Gateway, error) {
 	g := &Gateway{routes: make([]*route, 0, len(cfg.Routes))}
 
 	for _, rc := range cfg.Routes {
-		proxy, cleanup := reverseproxy.New(proxyConfig(rc))
+		authMiddleware, err := auth.New(rc.Auth)
+		if err != nil {
+			return nil, fmt.Errorf("route %q auth: %w", rc.Name, err)
+		}
 
+		proxyCfg := proxyConfig(rc, transport)
+		if rc.Auth.Type == "api_key" {
+			// The API key authenticates the client; it does not need to reach
+			// the upstream.
+			proxyCfg.RemoveHeaders = append(proxyCfg.RemoveHeaders, rc.Auth.APIKey.Header)
+		}
+
+		proxy, cleanup := reverseproxy.New(proxyCfg)
 		handler := proxy(proxyFallback)
+
 		if rc.Timeout > 0 {
 			handler = timeout.New(timeout.Config{
 				Duration:   rc.Timeout,
@@ -56,13 +78,20 @@ func New(cfg config.GatewayConfig) (*Gateway, error) {
 				Window: rc.RateLimit.Window,
 			})(handler)
 		}
+		if authMiddleware != nil {
+			handler = authMiddleware(handler)
+		}
+		handler = auth.Sanitize(handler)
 
 		g.routes = append(g.routes, &route{
-			name:    rc.Name,
-			host:    rc.Host,
-			path:    rc.Path,
-			handler: handler,
-			cleanup: cleanup,
+			name:          rc.Name,
+			host:          rc.Host,
+			path:          rc.Path,
+			upstreams:     rc.Upstreams,
+			healthPath:    rc.HealthCheck.Path,
+			healthTimeout: rc.HealthCheck.Timeout,
+			handler:       handler,
+			cleanup:       cleanup,
 		})
 	}
 
@@ -132,29 +161,64 @@ func hostMatches(configured, request string) bool {
 	return false
 }
 
-func proxyConfig(rc config.RouteConfig) reverseproxy.Config {
+func proxyConfig(rc config.RouteConfig, transport http.RoundTripper) reverseproxy.Config {
 	cfg := reverseproxy.Config{
 		LoadBalancer:        loadBalancer(rc.LoadBalancer),
 		HealthCheckInterval: rc.HealthCheck.Interval,
 		HealthCheckTimeout:  rc.HealthCheck.Timeout,
 		HealthCheckPath:     rc.HealthCheck.Path,
 		StripPrefix:         rc.StripPrefix,
+		AddPrefix:           rc.AddPrefix,
+		SetHeaders:          rc.SetHeaders,
+		RemoveHeaders:       rc.RemoveHeaders,
+		Transport:           newMetricsTransport(transport, rc.Name),
+	}
+
+	for _, rewrite := range rc.Rewrites {
+		cfg.Rewrites = append(cfg.Rewrites, reverseproxy.RewriteRule{
+			Pattern:     rewrite.Pattern,
+			Replacement: rewrite.Replacement,
+		})
 	}
 
 	if len(rc.Upstreams) == 1 {
-		cfg.Target = rc.Upstreams[0]
+		cfg.Target = rc.Upstreams[0].URL
 		return cfg
 	}
 
-	cfg.Targets = make([]reverseproxy.Backend, 0, len(rc.Upstreams))
-	for _, upstream := range rc.Upstreams {
-		cfg.Targets = append(cfg.Targets, reverseproxy.Backend{
-			Target:  upstream,
-			Weight:  1,
-			Healthy: new(true),
-		})
-	}
+	cfg.Targets = weightedBackends(rc.Upstreams)
 	return cfg
+}
+
+// maxWeightEntries caps how many backend entries a weight may expand to. The
+// proxy's built-in round-robin/random selection is unweighted, so weights are
+// expressed by repeating backend entries in the healthy pool.
+const maxWeightEntries = 100
+
+func weightedBackends(upstreams []config.UpstreamConfig) []reverseproxy.Backend {
+	total := 0
+	for _, upstream := range upstreams {
+		total += max(upstream.Weight, 1)
+	}
+
+	scale := 1.0
+	if total > maxWeightEntries {
+		scale = float64(maxWeightEntries) / float64(total)
+	}
+
+	backends := make([]reverseproxy.Backend, 0, min(total, maxWeightEntries)+len(upstreams))
+	for _, upstream := range upstreams {
+		entries := int(math.Round(float64(max(upstream.Weight, 1)) * scale))
+		entries = max(entries, 1)
+		for i := 0; i < entries; i++ {
+			backends = append(backends, reverseproxy.Backend{
+				Target:  upstream.URL,
+				Weight:  1,
+				Healthy: new(true),
+			})
+		}
+	}
+	return backends
 }
 
 func loadBalancer(name string) reverseproxy.LoadBalancerAlgorithm {

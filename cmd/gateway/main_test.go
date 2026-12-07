@@ -4,26 +4,54 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/alexferl/zerohttp/zhtest"
 
 	"github.com/alexferl/zerohttp-example-gateway/internal/config"
+	"github.com/alexferl/zerohttp-example-gateway/internal/gateway"
 )
 
+func newTestGateway(t *testing.T, upstreamURL string) *gateway.Gateway {
+	t.Helper()
+	gw, err := gateway.New(config.GatewayConfig{
+		Routes: []config.RouteConfig{
+			{
+				Name:      "api",
+				Path:      "/api",
+				Upstreams: []config.UpstreamConfig{{URL: upstreamURL}},
+				HealthCheck: config.HealthCheckConfig{
+					Path:    "/health",
+					Timeout: 2 * time.Second,
+				},
+			},
+		},
+	}, nil)
+	zhtest.AssertNoError(t, err)
+	t.Cleanup(gw.Close)
+	return gw
+}
+
 func TestNewAppRoutes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Backend", "yes")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+
 	cfg := config.Default()
 	cfg.Gateway.LoadShedding.Enabled = false
 
-	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Backend", "yes")
-		w.WriteHeader(http.StatusOK)
-	})
-
-	app := newApp(cfg, backend)
+	app := newApp(cfg, newTestGateway(t, upstream.URL), nil)
 	ts := httptest.NewServer(app)
 	t.Cleanup(ts.Close)
 
 	resp, err := http.Get(ts.URL + "/livez")
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertEqual(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	resp, err = http.Get(ts.URL + "/readyz")
 	zhtest.AssertNoError(t, err)
 	zhtest.AssertEqual(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
@@ -41,5 +69,25 @@ func TestNewAppRoutes(t *testing.T) {
 	resp, err = http.DefaultClient.Do(req)
 	zhtest.AssertNoError(t, err)
 	zhtest.AssertEqual(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+}
+
+func TestReadinessFailsWhenUpstreamDown(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	upstreamURL := upstream.URL
+	upstream.Close()
+
+	cfg := config.Default()
+	cfg.Gateway.LoadShedding.Enabled = false
+
+	app := newApp(cfg, newTestGateway(t, upstreamURL), nil)
+	ts := httptest.NewServer(app)
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/readyz")
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertEqual(t, http.StatusServiceUnavailable, resp.StatusCode)
 	_ = resp.Body.Close()
 }
