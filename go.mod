@@ -3,7 +3,7 @@ module github.com/alexferl/zerohttp-example-gateway
 go 1.27.4
 
 require (
-	github.com/alexferl/zerohttp v1.0.2
+	github.com/alexferl/zerohttp v1.4.0
 	github.com/alexferl/zerohttp-contrib/middleware/jwtauth v1.0.1
 	github.com/alexferl/zerohttp-contrib/middleware/tracer v1.0.1
 	github.com/gorilla/websocket v1.5.3
