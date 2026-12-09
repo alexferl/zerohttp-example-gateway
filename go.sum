@@ -1,5 +1,5 @@
-github.com/alexferl/zerohttp v1.4.1 h1:cIAWilvXSQcYz2HChljtXpqX8qnokb3AtOc3PPpKk0Q=
-github.com/alexferl/zerohttp v1.4.1/go.mod h1:6vuBFYrLVjQ9ESdY9zc5qq0anzMKd2kFV3eo8mD4ZOY=
+github.com/alexferl/zerohttp v1.7.0 h1:n6XHTn96W21/qUk+4LhIgK06Cr+n3B2QGv/3Ds3ZvV8=
+github.com/alexferl/zerohttp v1.7.0/go.mod h1:6vuBFYrLVjQ9ESdY9zc5qq0anzMKd2kFV3eo8mD4ZOY=
 github.com/alexferl/zerohttp-contrib/middleware/jwtauth v1.0.2 h1:qBRIzkpSeTTODX7DjdCU78DqfRepOtNfoatLKURI09I=
 github.com/alexferl/zerohttp-contrib/middleware/jwtauth v1.0.2/go.mod h1:vZL6eBqxqpcTKLS4XQ4Z26MUSl3cwiNPkcMIzluT4vc=
 github.com/alexferl/zerohttp-contrib/middleware/tracer v1.0.2 h1:mZImQFNzQF5L7KB90b3ruekoRkC7gDj7uq5epTv0r0A=
