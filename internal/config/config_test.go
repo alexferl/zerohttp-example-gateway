@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ enabled = true
 `
 
 func envName(key string) string {
-	return envPrefix + "_" + key
+	return strings.ToUpper(AppName) + "_" + key
 }
 
 // isolate runs the test in a temporary working directory and HOME, and clears
