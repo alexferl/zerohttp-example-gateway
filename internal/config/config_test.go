@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,18 +39,43 @@ window = "1m"
 enabled = true
 `
 
-func withArgs(t *testing.T, args ...string) {
+func envName(key string) string {
+	return envPrefix + "_" + key
+}
+
+// isolate runs the test in a temporary working directory and HOME, and clears
+// environment variables that influence Load.
+func isolate(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+
+	for _, key := range []string{
+		"CONFIG",
+		"SERVER_BIND_ADDR", "SERVER_SHUTDOWN_TIMEOUT",
+		"METRICS_ADDR",
+		"TRACER_ENABLED", "TRACER_SERVICE_NAME", "TRACER_ENDPOINT", "TRACER_INSECURE",
+		"GATEWAY_LOAD_SHEDDING_ENABLED", "GATEWAY_LOAD_SHEDDING_INITIAL_LIMIT",
+		"GATEWAY_LOAD_SHEDDING_MIN_LIMIT", "GATEWAY_LOAD_SHEDDING_MAX_LIMIT",
+	} {
+		t.Setenv(envName(key), "")
+	}
+
+	return dir
+}
+
+func withArgs(t *testing.T, flags ...string) {
 	t.Helper()
 	old := os.Args
-	os.Args = args
 	t.Cleanup(func() { os.Args = old })
+	os.Args = append([]string{AppName}, flags...)
 }
 
 func withConfigFile(t *testing.T, content string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := isolate(t)
 	zhtest.AssertNoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600))
-	t.Chdir(dir)
 }
 
 func TestDefault(t *testing.T) {
@@ -59,6 +85,7 @@ func TestDefault(t *testing.T) {
 	zhtest.AssertEqual(t, 30*time.Second, cfg.Server.ShutdownTimeout)
 	zhtest.AssertEqual(t, "127.0.0.1:9090", cfg.Metrics.Addr)
 	zhtest.AssertFalse(t, cfg.Tracer.Enabled)
+	zhtest.AssertEqual(t, AppName, cfg.Tracer.ServiceName)
 	zhtest.AssertEqual(t, "localhost:4317", cfg.Tracer.Endpoint)
 	zhtest.AssertTrue(t, cfg.Gateway.LoadShedding.Enabled)
 	zhtest.AssertEqual(t, 100, cfg.Gateway.LoadShedding.InitialLimit)
@@ -68,7 +95,7 @@ func TestDefault(t *testing.T) {
 
 func TestLoad_ConfigFile(t *testing.T) {
 	withConfigFile(t, validConfig)
-	withArgs(t, "gateway")
+	withArgs(t)
 
 	cfg, err := Load()
 	zhtest.AssertNoError(t, err)
@@ -102,7 +129,7 @@ func TestLoad_ConfigFile(t *testing.T) {
 
 func TestLoad_FlagsOverrideFile(t *testing.T) {
 	withConfigFile(t, validConfig)
-	withArgs(t, "gateway", "--bind-addr", "0.0.0.0:8080", "--metrics-addr", "0.0.0.0:9092")
+	withArgs(t, "--bind-addr", "0.0.0.0:8080", "--metrics-addr", "0.0.0.0:9092")
 
 	cfg, err := Load()
 	zhtest.AssertNoError(t, err)
@@ -113,8 +140,8 @@ func TestLoad_FlagsOverrideFile(t *testing.T) {
 
 func TestLoad_EnvOverridesFile(t *testing.T) {
 	withConfigFile(t, validConfig)
-	withArgs(t, "gateway")
-	t.Setenv("GATEWAY_SERVER_BIND_ADDR", "0.0.0.0:7777")
+	withArgs(t)
+	t.Setenv(envName("SERVER_BIND_ADDR"), "0.0.0.0:7777")
 
 	cfg, err := Load()
 	zhtest.AssertNoError(t, err)
@@ -123,20 +150,67 @@ func TestLoad_EnvOverridesFile(t *testing.T) {
 }
 
 func TestLoad_ExplicitConfigPath(t *testing.T) {
-	dir := t.TempDir()
+	dir := isolate(t)
 	path := filepath.Join(dir, "gateway.toml")
 	zhtest.AssertNoError(t, os.WriteFile(path, []byte(validConfig), 0o600))
-	withArgs(t, "gateway", "--config", path)
+	withArgs(t, "--config", path)
 
 	cfg, err := Load()
 	zhtest.AssertNoError(t, err)
 	zhtest.AssertEqual(t, "127.0.0.1:9099", cfg.Server.BindAddr)
 }
 
+func TestLoad_ConfigPathFromEnv(t *testing.T) {
+	dir := isolate(t)
+	path := filepath.Join(dir, "gateway.toml")
+	zhtest.AssertNoError(t, os.WriteFile(path, []byte(validConfig), 0o600))
+	t.Setenv(envName("CONFIG"), path)
+	withArgs(t)
+
+	cfg, err := Load()
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertEqual(t, "127.0.0.1:9099", cfg.Server.BindAddr)
+}
+
+func TestLoad_FileFromHomeConfig(t *testing.T) {
+	dir := isolate(t)
+	homeConfig := filepath.Join(dir, ".config", AppName)
+	zhtest.AssertNoError(t, os.MkdirAll(homeConfig, 0o700))
+	zhtest.AssertNoError(t, os.WriteFile(filepath.Join(homeConfig, "config.toml"), []byte(validConfig), 0o600))
+	withArgs(t)
+
+	cfg, err := Load()
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertEqual(t, "127.0.0.1:9099", cfg.Server.BindAddr)
+}
+
+func TestLoad_Help(t *testing.T) {
+	isolate(t)
+	withArgs(t, "--help")
+
+	_, err := Load()
+	if !errors.Is(err, ErrHelp) {
+		t.Fatalf("Load error = %v, want ErrHelp", err)
+	}
+}
+
+func TestLoad_MissingExplicitFile(t *testing.T) {
+	dir := isolate(t)
+	withArgs(t, "--config", filepath.Join(dir, "missing.toml"))
+
+	_, err := Load()
+	zhtest.AssertErrorContains(t, err, "read config file")
+}
+
 func TestLoad_ShippedConfigFiles(t *testing.T) {
 	for _, name := range []string{"config.example.toml", "config.docker.toml"} {
+		path, err := filepath.Abs(filepath.Join("..", "..", name))
+		if err != nil {
+			t.Fatalf("resolve %s: %v", name, err)
+		}
 		t.Run(name, func(t *testing.T) {
-			withArgs(t, "gateway", "--config", filepath.Join("..", "..", name))
+			isolate(t)
+			withArgs(t, "--config", path)
 
 			cfg, err := Load()
 			zhtest.AssertNoError(t, err)
@@ -146,16 +220,18 @@ func TestLoad_ShippedConfigFiles(t *testing.T) {
 }
 
 func TestLoad_RejectsNonTOMLConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
+	dir := isolate(t)
+	path := filepath.Join(dir, "config.yaml")
 	zhtest.AssertNoError(t, os.WriteFile(path, []byte("server:\n  bind_addr: :8080\n"), 0o600))
-	withArgs(t, "gateway", "--config", path)
+	withArgs(t, "--config", path)
 
 	_, err := Load()
 	zhtest.AssertErrorContains(t, err, ".toml")
 }
 
 func TestLoad_RequiresRoutes(t *testing.T) {
-	withArgs(t, "gateway", "--bind-addr", "127.0.0.1:8080")
+	isolate(t)
+	withArgs(t, "--bind-addr", "127.0.0.1:8080")
 
 	_, err := Load()
 	zhtest.AssertError(t, err)
@@ -266,7 +342,7 @@ type = "oauth"
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			withConfigFile(t, tt.content)
-			withArgs(t, "gateway")
+			withArgs(t)
 
 			_, err := Load()
 			zhtest.AssertError(t, err)
@@ -304,7 +380,7 @@ type = "jwt"
 secret = "top-secret"
 `
 	withConfigFile(t, content)
-	withArgs(t, "gateway")
+	withArgs(t)
 
 	cfg, err := Load()
 	zhtest.AssertNoError(t, err)
@@ -330,7 +406,7 @@ path = "/users"
 url = "http://localhost:8081"
 `
 	withConfigFile(t, content)
-	withArgs(t, "gateway")
+	withArgs(t)
 
 	_, err := Load()
 	zhtest.AssertError(t, err)
@@ -354,7 +430,7 @@ path = "/users"
 url = "http://localhost:8082"
 `
 	withConfigFile(t, content)
-	withArgs(t, "gateway")
+	withArgs(t)
 
 	_, err := Load()
 	zhtest.AssertError(t, err)

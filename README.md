@@ -70,7 +70,7 @@ curl -si 'localhost:8080/users?fail=1'         # 503 once the breaker is open
 
 ## Configuration
 
-Configuration is TOML; `--config` requires a `.toml` file. See [`config.example.toml`](config.example.toml). Routes are matched in order. `path` is a prefix on segment boundaries (`/users` matches `/users` and `/users/123`, but not `/users-admin`), and an optional `host` scopes a route to a hostname.
+Configuration is TOML. The file is selected by `--config`, then `GATEWAY_CONFIG`, then a `config.toml` searched in `.`, `/etc/gateway/`, and `$HOME/.config/gateway`. Explicit paths require a `.toml` file. See [`config.example.toml`](config.example.toml). Routes are matched in order. `path` is a prefix on segment boundaries (`/users` matches `/users` and `/users/123`, but not `/users-admin`), and an optional `host` scopes a route to a hostname.
 
 | Key | Description | Default |
 |---|---|---|
@@ -78,6 +78,7 @@ Configuration is TOML; `--config` requires a `.toml` file. See [`config.example.
 | `server.shutdown_timeout` | Graceful shutdown timeout | `30s` |
 | `metrics.addr` | Prometheus listener | `127.0.0.1:9090` |
 | `tracer.enabled` | Enable OTLP tracing | `false` |
+| `tracer.service_name` | OpenTelemetry service name | `gateway` |
 | `tracer.endpoint` | OTLP gRPC endpoint | `localhost:4317` |
 | `gateway.load_shedding.*` | Adaptive load shedding | enabled |
 | `routes[].upstreams[].url` | Upstream base URL | required |

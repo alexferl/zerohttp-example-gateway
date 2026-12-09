@@ -163,7 +163,7 @@ func TestWeightedLoadBalancing(t *testing.T) {
 	})
 
 	const requests = 50
-	for i := 0; i < requests; i++ {
+	for range requests {
 		serve(g, http.MethodGet, "/users", "")
 	}
 

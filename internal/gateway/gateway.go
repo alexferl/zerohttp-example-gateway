@@ -46,6 +46,7 @@ func New(cfg config.GatewayConfig, transport http.RoundTripper) (*Gateway, error
 	for _, rc := range cfg.Routes {
 		authMiddleware, err := auth.New(rc.Auth)
 		if err != nil {
+			g.Close()
 			return nil, fmt.Errorf("route %q auth: %w", rc.Name, err)
 		}
 
