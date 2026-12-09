@@ -4,24 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/spf13/pflag"
-	"github.com/spf13/viper"
+	zcconfig "github.com/alexferl/zerohttp-contrib/config"
 )
 
 // AppName is the application name. It drives the environment prefix and the
 // config file search paths.
 const AppName = "gateway"
 
-// envPrefix is the uppercase environment variable prefix derived from AppName.
-var envPrefix = strings.ToUpper(AppName)
-
 // ErrHelp is returned by Load when the user passes --help or -h.
-var ErrHelp = pflag.ErrHelp
+var ErrHelp = zcconfig.ErrHelp
 
 // Config is the gateway configuration.
 type Config struct {
@@ -36,21 +30,21 @@ type Config struct {
 
 // TracerConfig holds OpenTelemetry tracing configuration.
 type TracerConfig struct {
-	Enabled     bool   `mapstructure:"enabled"`
-	ServiceName string `mapstructure:"service_name"`
-	Endpoint    string `mapstructure:"endpoint"`
-	Insecure    bool   `mapstructure:"insecure"`
+	Enabled     bool   `mapstructure:"enabled" flag:"tracer-enabled" usage:"Enable OpenTelemetry tracing"`
+	ServiceName string `mapstructure:"service_name" flag:"tracer-service-name" usage:"OpenTelemetry service name"`
+	Endpoint    string `mapstructure:"endpoint" flag:"tracer-endpoint" usage:"OTLP gRPC endpoint"`
+	Insecure    bool   `mapstructure:"insecure" flag:"tracer-insecure" usage:"Use an insecure OTLP connection"`
 }
 
 // ServerConfig holds HTTP server configuration.
 type ServerConfig struct {
-	BindAddr        string        `mapstructure:"bind_addr"`
-	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
+	BindAddr        string        `mapstructure:"bind_addr" flag:"bind-addr" usage:"HTTP server address"`
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout" flag:"shutdown-timeout" usage:"Shutdown timeout"`
 }
 
 // MetricsConfig holds Prometheus metrics configuration.
 type MetricsConfig struct {
-	Addr string `mapstructure:"addr"`
+	Addr string `mapstructure:"addr" flag:"metrics-addr" usage:"Prometheus metrics listener address"`
 }
 
 // GatewayConfig holds routing and resilience configuration.
@@ -61,10 +55,10 @@ type GatewayConfig struct {
 
 // LoadSheddingConfig configures adaptive load shedding.
 type LoadSheddingConfig struct {
-	Enabled      bool `mapstructure:"enabled"`
-	InitialLimit int  `mapstructure:"initial_limit"`
-	MinLimit     int  `mapstructure:"min_limit"`
-	MaxLimit     int  `mapstructure:"max_limit"`
+	Enabled      bool `mapstructure:"enabled" flag:"-"`
+	InitialLimit int  `mapstructure:"initial_limit" flag:"-"`
+	MinLimit     int  `mapstructure:"min_limit" flag:"-"`
+	MaxLimit     int  `mapstructure:"max_limit" flag:"-"`
 }
 
 // RouteConfig maps a host/path to an upstream pool with per-route policies.
@@ -195,71 +189,19 @@ func Default() *Config {
 func Load() (*Config, error) {
 	cfg := Default()
 
-	fs := pflag.NewFlagSet(AppName, pflag.ContinueOnError)
-	fs.String("bind-addr", cfg.Server.BindAddr, "HTTP server address")
-	fs.Duration("shutdown-timeout", cfg.Server.ShutdownTimeout, "Shutdown timeout")
-	fs.String("metrics-addr", cfg.Metrics.Addr, "Prometheus metrics listener address")
-	fs.Bool("tracer-enabled", cfg.Tracer.Enabled, "Enable OpenTelemetry tracing")
-	fs.String("tracer-service-name", cfg.Tracer.ServiceName, "OpenTelemetry service name")
-	fs.String("tracer-endpoint", cfg.Tracer.Endpoint, "OTLP gRPC endpoint")
-	fs.Bool("tracer-insecure", cfg.Tracer.Insecure, "Use an insecure OTLP connection")
-	fs.String("config", "", "Path to config file (default: ./config.toml)")
-	fs.Bool("healthcheck", false, "Check the local /livez endpoint and exit")
+	loader := zcconfig.New(AppName)
+	if err := loader.Register(cfg); err != nil {
+		return nil, fmt.Errorf("register config: %w", err)
+	}
+	loader.FlagSet().Bool("healthcheck", false, "Check the local /livez endpoint and exit")
 
-	if err := fs.Parse(os.Args[1:]); err != nil {
-		return nil, fmt.Errorf("parse flags: %w", err)
+	if err := loader.Load(); err != nil {
+		return nil, err
 	}
-	cfg.Healthcheck, _ = fs.GetBool("healthcheck")
-
-	v := viper.New()
-	v.SetEnvPrefix(envPrefix)
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	v.AutomaticEnv()
-	v.SetConfigType("toml")
-	setViperDefaults(v, cfg)
-
-	bindings := map[string]string{
-		"server.bind_addr":        "bind-addr",
-		"server.shutdown_timeout": "shutdown-timeout",
-		"metrics.addr":            "metrics-addr",
-		"tracer.enabled":          "tracer-enabled",
-		"tracer.service_name":     "tracer-service-name",
-		"tracer.endpoint":         "tracer-endpoint",
-		"tracer.insecure":         "tracer-insecure",
+	if err := loader.Unmarshal(cfg); err != nil {
+		return nil, err
 	}
-	for key, name := range bindings {
-		if err := v.BindPFlag(key, fs.Lookup(name)); err != nil {
-			return nil, fmt.Errorf("bind flag %s: %w", name, err)
-		}
-	}
-
-	path, _ := fs.GetString("config")
-	if path == "" {
-		path = os.Getenv(envPrefix + "_CONFIG")
-	}
-	if path != "" {
-		if ext := strings.ToLower(filepath.Ext(path)); ext != ".toml" {
-			return nil, fmt.Errorf("config file %q must have a .toml extension", path)
-		}
-		v.SetConfigFile(path)
-		if err := v.ReadInConfig(); err != nil {
-			return nil, fmt.Errorf("read config file %q: %w", path, err)
-		}
-	} else {
-		v.SetConfigName("config")
-		v.AddConfigPath(".")
-		v.AddConfigPath("/etc/" + AppName + "/")
-		v.AddConfigPath("$HOME/.config/" + AppName)
-		if err := v.ReadInConfig(); err != nil {
-			if _, ok := errors.AsType[viper.ConfigFileNotFoundError](err); !ok {
-				return nil, fmt.Errorf("read config file: %w", err)
-			}
-		}
-	}
-
-	if err := v.Unmarshal(cfg); err != nil {
-		return nil, fmt.Errorf("unmarshal config: %w", err)
-	}
+	cfg.Healthcheck, _ = loader.FlagSet().GetBool("healthcheck")
 	cfg.applyDefaults()
 
 	// The healthcheck mode only needs the bind address to probe and must work
@@ -272,22 +214,6 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	return cfg, nil
-}
-
-func setViperDefaults(v *viper.Viper, cfg *Config) {
-	v.SetDefault("server.bind_addr", cfg.Server.BindAddr)
-	v.SetDefault("server.shutdown_timeout", cfg.Server.ShutdownTimeout)
-	v.SetDefault("metrics.addr", cfg.Metrics.Addr)
-
-	v.SetDefault("tracer.enabled", cfg.Tracer.Enabled)
-	v.SetDefault("tracer.service_name", cfg.Tracer.ServiceName)
-	v.SetDefault("tracer.endpoint", cfg.Tracer.Endpoint)
-	v.SetDefault("tracer.insecure", cfg.Tracer.Insecure)
-
-	v.SetDefault("gateway.load_shedding.enabled", cfg.Gateway.LoadShedding.Enabled)
-	v.SetDefault("gateway.load_shedding.initial_limit", cfg.Gateway.LoadShedding.InitialLimit)
-	v.SetDefault("gateway.load_shedding.min_limit", cfg.Gateway.LoadShedding.MinLimit)
-	v.SetDefault("gateway.load_shedding.max_limit", cfg.Gateway.LoadShedding.MaxLimit)
 }
 
 // applyDefaults fills in route-level defaults for values left unset.
