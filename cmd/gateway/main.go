@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -27,6 +28,9 @@ import (
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
+		if errors.Is(err, config.ErrHelp) {
+			return
+		}
 		log.Fatalf("config: %v", err)
 	}
 
@@ -85,7 +89,7 @@ func setupTracer(cfg *config.Config) (trace.Tracer, func(), error) {
 	}
 
 	tracerImpl, shutdown, err := zctracer.NewGRPCDefault(
-		context.Background(), "zerohttp-gateway", cfg.Tracer.Endpoint, cfg.Tracer.Insecure,
+		context.Background(), cfg.Tracer.ServiceName, cfg.Tracer.Endpoint, cfg.Tracer.Insecure,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("setup tracer: %w", err)

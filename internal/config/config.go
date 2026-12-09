@@ -13,6 +13,16 @@ import (
 	"github.com/spf13/viper"
 )
 
+// AppName is the application name. It drives the environment prefix and the
+// config file search paths.
+const AppName = "gateway"
+
+// envPrefix is the uppercase environment variable prefix derived from AppName.
+var envPrefix = strings.ToUpper(AppName)
+
+// ErrHelp is returned by Load when the user passes --help or -h.
+var ErrHelp = pflag.ErrHelp
+
 // Config is the gateway configuration.
 type Config struct {
 	Server  ServerConfig  `mapstructure:"server"`
@@ -26,9 +36,10 @@ type Config struct {
 
 // TracerConfig holds OpenTelemetry tracing configuration.
 type TracerConfig struct {
-	Enabled  bool   `mapstructure:"enabled"`
-	Endpoint string `mapstructure:"endpoint"`
-	Insecure bool   `mapstructure:"insecure"`
+	Enabled     bool   `mapstructure:"enabled"`
+	ServiceName string `mapstructure:"service_name"`
+	Endpoint    string `mapstructure:"endpoint"`
+	Insecure    bool   `mapstructure:"insecure"`
 }
 
 // ServerConfig holds HTTP server configuration.
@@ -157,9 +168,10 @@ func Default() *Config {
 			Addr: defaultMetricsAddr,
 		},
 		Tracer: TracerConfig{
-			Enabled:  false,
-			Endpoint: "localhost:4317",
-			Insecure: true,
+			Enabled:     false,
+			ServiceName: AppName,
+			Endpoint:    "localhost:4317",
+			Insecure:    true,
 		},
 		Gateway: GatewayConfig{
 			LoadShedding: LoadSheddingConfig{
@@ -177,23 +189,30 @@ func Default() *Config {
 //
 // Environment variables use the GATEWAY_ prefix and the dotted config path with
 // dots replaced by underscores, for example GATEWAY_SERVER_BIND_ADDR.
+//
+// The config file is selected by --config, then GATEWAY_CONFIG, then a
+// config.toml found in ., /etc/gateway/, or $HOME/.config/gateway.
 func Load() (*Config, error) {
 	cfg := Default()
 
-	fs := pflag.NewFlagSet("gateway", pflag.ContinueOnError)
+	fs := pflag.NewFlagSet(AppName, pflag.ContinueOnError)
 	fs.String("bind-addr", cfg.Server.BindAddr, "HTTP server address")
 	fs.Duration("shutdown-timeout", cfg.Server.ShutdownTimeout, "Shutdown timeout")
 	fs.String("metrics-addr", cfg.Metrics.Addr, "Prometheus metrics listener address")
+	fs.Bool("tracer-enabled", cfg.Tracer.Enabled, "Enable OpenTelemetry tracing")
+	fs.String("tracer-service-name", cfg.Tracer.ServiceName, "OpenTelemetry service name")
+	fs.String("tracer-endpoint", cfg.Tracer.Endpoint, "OTLP gRPC endpoint")
+	fs.Bool("tracer-insecure", cfg.Tracer.Insecure, "Use an insecure OTLP connection")
 	fs.String("config", "", "Path to config file (default: ./config.toml)")
 	fs.Bool("healthcheck", false, "Check the local /livez endpoint and exit")
 
 	if err := fs.Parse(os.Args[1:]); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse flags: %w", err)
 	}
 	cfg.Healthcheck, _ = fs.GetBool("healthcheck")
 
 	v := viper.New()
-	v.SetEnvPrefix("GATEWAY")
+	v.SetEnvPrefix(envPrefix)
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 	v.SetConfigType("toml")
@@ -203,6 +222,10 @@ func Load() (*Config, error) {
 		"server.bind_addr":        "bind-addr",
 		"server.shutdown_timeout": "shutdown-timeout",
 		"metrics.addr":            "metrics-addr",
+		"tracer.enabled":          "tracer-enabled",
+		"tracer.service_name":     "tracer-service-name",
+		"tracer.endpoint":         "tracer-endpoint",
+		"tracer.insecure":         "tracer-insecure",
 	}
 	for key, name := range bindings {
 		if err := v.BindPFlag(key, fs.Lookup(name)); err != nil {
@@ -210,7 +233,11 @@ func Load() (*Config, error) {
 		}
 	}
 
-	if path, _ := fs.GetString("config"); path != "" {
+	path, _ := fs.GetString("config")
+	if path == "" {
+		path = os.Getenv(envPrefix + "_CONFIG")
+	}
+	if path != "" {
 		if ext := strings.ToLower(filepath.Ext(path)); ext != ".toml" {
 			return nil, fmt.Errorf("config file %q must have a .toml extension", path)
 		}
@@ -221,9 +248,10 @@ func Load() (*Config, error) {
 	} else {
 		v.SetConfigName("config")
 		v.AddConfigPath(".")
+		v.AddConfigPath("/etc/" + AppName + "/")
+		v.AddConfigPath("$HOME/.config/" + AppName)
 		if err := v.ReadInConfig(); err != nil {
-			var notFound viper.ConfigFileNotFoundError
-			if !errors.As(err, &notFound) {
+			if _, ok := errors.AsType[viper.ConfigFileNotFoundError](err); !ok {
 				return nil, fmt.Errorf("read config file: %w", err)
 			}
 		}
@@ -252,6 +280,7 @@ func setViperDefaults(v *viper.Viper, cfg *Config) {
 	v.SetDefault("metrics.addr", cfg.Metrics.Addr)
 
 	v.SetDefault("tracer.enabled", cfg.Tracer.Enabled)
+	v.SetDefault("tracer.service_name", cfg.Tracer.ServiceName)
 	v.SetDefault("tracer.endpoint", cfg.Tracer.Endpoint)
 	v.SetDefault("tracer.insecure", cfg.Tracer.Insecure)
 
@@ -271,6 +300,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Metrics.Addr == "" {
 		c.Metrics.Addr = defaultMetricsAddr
+	}
+	if c.Tracer.ServiceName == "" {
+		c.Tracer.ServiceName = AppName
 	}
 
 	for i := range c.Gateway.Routes {
