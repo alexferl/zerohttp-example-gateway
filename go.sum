@@ -2,10 +2,10 @@ github.com/alexferl/zerohttp v1.7.0 h1:n6XHTn96W21/qUk+4LhIgK06Cr+n3B2QGv/3Ds3Zv
 github.com/alexferl/zerohttp v1.7.0/go.mod h1:6vuBFYrLVjQ9ESdY9zc5qq0anzMKd2kFV3eo8mD4ZOY=
 github.com/alexferl/zerohttp-contrib/config v1.2.0 h1:ryF0IHh/lTCpdkWks2La4GwunNgfcY453RnBsDC2ajI=
 github.com/alexferl/zerohttp-contrib/config v1.2.0/go.mod h1:qRfSdHAca46RjrpP0j6gF/nu9UFGoPmryEDa/lsH5xk=
-github.com/alexferl/zerohttp-contrib/middleware/jwtauth v1.0.2 h1:qBRIzkpSeTTODX7DjdCU78DqfRepOtNfoatLKURI09I=
-github.com/alexferl/zerohttp-contrib/middleware/jwtauth v1.0.2/go.mod h1:vZL6eBqxqpcTKLS4XQ4Z26MUSl3cwiNPkcMIzluT4vc=
-github.com/alexferl/zerohttp-contrib/middleware/tracer v1.0.2 h1:mZImQFNzQF5L7KB90b3ruekoRkC7gDj7uq5epTv0r0A=
-github.com/alexferl/zerohttp-contrib/middleware/tracer v1.0.2/go.mod h1:HeQerkDhf+56VuhGQvZ1YEkJiK/yq0h9gradcR+Q9C8=
+github.com/alexferl/zerohttp-contrib/middleware/jwtauth/jwx v0.1.0 h1:9G3KkJ9kkAfGfCwc9w2GNc3xf9hPkBhl2thDqVxp1ME=
+github.com/alexferl/zerohttp-contrib/middleware/jwtauth/jwx v0.1.0/go.mod h1:4fwIRLASnAgRADSgah0qyWvo47KN3wdf8ilr1hci1Dg=
+github.com/alexferl/zerohttp-contrib/middleware/tracer/otel v0.1.0 h1:r4T7LhtsF51cSdJR9dLHEBJ4S6DQHiSMkJO0jqYwKfM=
+github.com/alexferl/zerohttp-contrib/middleware/tracer/otel v0.1.0/go.mod h1:NXCIFV3Jh5ewj8pSrDP9CYR1ys46wEl6YnLIPHqd6Mk=
 github.com/cenkalti/backoff/v7 v7.0.3 h1:oJlXCmDgfNcGYViwioz1cZ1kHebejP4OLfJ/gqMQVWA=
 github.com/cenkalti/backoff/v7 v7.0.3/go.mod h1:qcKBGwsu4hpxHtQ8tWYsQ+ifzx2+sS+Xx/3jfe30lI8=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=

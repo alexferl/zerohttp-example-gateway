@@ -12,7 +12,7 @@ import (
 	"time"
 
 	zh "github.com/alexferl/zerohttp"
-	zcjwtauth "github.com/alexferl/zerohttp-contrib/middleware/jwtauth"
+	zcjwtauth "github.com/alexferl/zerohttp-contrib/middleware/jwtauth/jwx"
 	"github.com/alexferl/zerohttp/middleware/jwtauth"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"

@@ -5,8 +5,8 @@ go 1.27.4
 require (
 	github.com/alexferl/zerohttp v1.7.0
 	github.com/alexferl/zerohttp-contrib/config v1.2.0
-	github.com/alexferl/zerohttp-contrib/middleware/jwtauth v1.0.2
-	github.com/alexferl/zerohttp-contrib/middleware/tracer v1.0.2
+	github.com/alexferl/zerohttp-contrib/middleware/jwtauth/jwx v0.1.0
+	github.com/alexferl/zerohttp-contrib/middleware/tracer/otel v0.1.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/lestrrat-go/jwx/v3 v3.5.1
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
