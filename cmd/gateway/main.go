@@ -13,7 +13,7 @@ import (
 	"time"
 
 	zh "github.com/alexferl/zerohttp"
-	zctracer "github.com/alexferl/zerohttp-contrib/middleware/tracer"
+	zctracer "github.com/alexferl/zerohttp-contrib/middleware/tracer/otel"
 	"github.com/alexferl/zerohttp/healthcheck"
 	"github.com/alexferl/zerohttp/metrics"
 	"github.com/alexferl/zerohttp/middleware/loadshed"
