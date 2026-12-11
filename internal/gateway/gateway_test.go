@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexferl/zerohttp/middleware/jwtauth"
-	"github.com/alexferl/zerohttp/zhtest"
 	"github.com/gorilla/websocket"
+	"go.zerohttp.dev/zerohttp/v2/middleware/jwtauth"
+	"go.zerohttp.dev/zerohttp/v2/zhtest"
 
-	"github.com/alexferl/zerohttp-example-gateway/internal/config"
+	"go.zerohttp.dev/example-gateway/internal/config"
 )
 
 func newUpstream(t *testing.T, name string, status int) (*httptest.Server, *atomic.Int32) {

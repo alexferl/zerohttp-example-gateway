@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	zh "github.com/alexferl/zerohttp"
-	"github.com/alexferl/zerohttp/metrics"
-	"github.com/alexferl/zerohttp/middleware/circuitbreaker"
-	"github.com/alexferl/zerohttp/middleware/ratelimit"
-	"github.com/alexferl/zerohttp/middleware/reverseproxy"
-	"github.com/alexferl/zerohttp/middleware/timeout"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	"go.zerohttp.dev/zerohttp/v2/metrics"
+	"go.zerohttp.dev/zerohttp/v2/middleware/circuitbreaker"
+	"go.zerohttp.dev/zerohttp/v2/middleware/ratelimit"
+	"go.zerohttp.dev/zerohttp/v2/middleware/reverseproxy"
+	"go.zerohttp.dev/zerohttp/v2/middleware/timeout"
 
-	"github.com/alexferl/zerohttp-example-gateway/internal/auth"
-	"github.com/alexferl/zerohttp-example-gateway/internal/config"
+	"go.zerohttp.dev/example-gateway/internal/auth"
+	"go.zerohttp.dev/example-gateway/internal/config"
 )
 
 // Gateway dispatches requests to the first matching route.

@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	zh "github.com/alexferl/zerohttp"
-	zcjwtauth "github.com/alexferl/zerohttp-contrib/middleware/jwtauth/jwx"
-	"github.com/alexferl/zerohttp/middleware/jwtauth"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
+	zcjwtauth "go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	"go.zerohttp.dev/zerohttp/v2/middleware/jwtauth"
 
-	"github.com/alexferl/zerohttp-example-gateway/internal/config"
+	"go.zerohttp.dev/example-gateway/internal/config"
 )
 
 const (

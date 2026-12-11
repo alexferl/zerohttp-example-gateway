@@ -1,6 +1,6 @@
 # zerohttp-example-gateway
 
-An API gateway example built with [zerohttp](https://github.com/alexferl/zerohttp). It routes requests to upstream pools and composes authentication, traffic, resilience, and observability policies around each route.
+An API gateway example built with [zerohttp](https://github.com/zerohttp-dev/zerohttp). It routes requests to upstream pools and composes authentication, traffic, resilience, and observability policies around each route.
 
 ## What it demonstrates
 
@@ -25,6 +25,10 @@ client ──► gateway (zerohttp)
 ```
 
 ## Quick start
+
+While zerohttp v2 is unreleased, clone `zerohttp`, `config`, and `contrib` next
+to this repository and run `make workspace` before the Go targets. Set
+`ZEROHTTP_DIR`, `CONFIG_DIR`, and `CONTRIB_DIR` to use different locations.
 
 Run two demo upstreams and the gateway:
 
@@ -106,6 +110,16 @@ curl -s localhost:8080/users/1
 
 The image builds both the gateway and the demo upstream. Compose runs one gateway, two upstreams, and Jaeger with tracing enabled; the UI is at http://localhost:16686.
 
+While zerohttp v2 is unreleased, the image needs the local checkouts inside the
+build context. Clone `zerohttp`, `config`, and `contrib` into `.deps/`
+(`.deps/zerohttp`, `.deps/config`, `.deps/contrib`), then generate the
+workspace with relative paths before building:
+
+```bash
+make workspace ZEROHTTP_DIR=./.deps/zerohttp CONFIG_DIR=./.deps/config CONTRIB_DIR=./.deps/contrib
+docker compose up --build
+```
+
 ## Observability
 
 - `/livez`, `/readyz`, `/startupz` — health endpoints; `/readyz` probes every upstream health endpoint
@@ -120,7 +134,7 @@ The image builds both the gateway and the demo upstream. Compose runs one gatewa
 
 ## Notes
 
-- Rate limits are per gateway instance and in memory. For a fleet, use the Redis store from [zerohttp-contrib](https://github.com/alexferl/zerohttp-contrib) (`middleware/ratelimit`).
+- Rate limits are per gateway instance and in memory. For a fleet, use the Redis store from [zerohttp-dev/contrib](https://github.com/zerohttp-dev/contrib) (`middleware/ratelimit`).
 - This example serves plain HTTP; terminate TLS at the gateway or in front of it.
 - Upstream health checks remove failing backends from rotation, but in-flight requests are not retried.
 - JWT JWKS validation is ES256-only; HS256 is available for self-contained setups.
