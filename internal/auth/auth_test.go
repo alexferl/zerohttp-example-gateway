@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexferl/zerohttp/zhtest"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jwt"
+	"go.zerohttp.dev/zerohttp/v2/zhtest"
 
-	"github.com/alexferl/zerohttp-example-gateway/internal/config"
+	"go.zerohttp.dev/example-gateway/internal/config"
 )
 
 func TestJWTWithJWKS(t *testing.T) {

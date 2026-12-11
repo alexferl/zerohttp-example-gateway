@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	zcconfig "github.com/alexferl/zerohttp-contrib/config"
+	zcconfig "go.zerohttp.dev/config/v2"
 )
 
 // AppName is the application name. It drives the environment prefix and the

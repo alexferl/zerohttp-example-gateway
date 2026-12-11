@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/alexferl/zerohttp-example-gateway/internal/config"
+	"go.zerohttp.dev/example-gateway/internal/config"
 )
 
 // UpstreamStatus is the result of probing a single upstream.

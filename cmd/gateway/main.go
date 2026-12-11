@@ -12,17 +12,17 @@ import (
 	"syscall"
 	"time"
 
-	zh "github.com/alexferl/zerohttp"
-	zctracer "github.com/alexferl/zerohttp-contrib/middleware/tracer/otel"
-	"github.com/alexferl/zerohttp/healthcheck"
-	"github.com/alexferl/zerohttp/metrics"
-	"github.com/alexferl/zerohttp/middleware/loadshed"
-	"github.com/alexferl/zerohttp/middleware/tracer"
-	"github.com/alexferl/zerohttp/trace"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	zctracer "go.zerohttp.dev/contrib/middleware/tracer/otel/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	"go.zerohttp.dev/zerohttp/v2/healthcheck"
+	"go.zerohttp.dev/zerohttp/v2/metrics"
+	"go.zerohttp.dev/zerohttp/v2/middleware/loadshed"
+	"go.zerohttp.dev/zerohttp/v2/middleware/tracer"
+	"go.zerohttp.dev/zerohttp/v2/trace"
 
-	"github.com/alexferl/zerohttp-example-gateway/internal/config"
-	"github.com/alexferl/zerohttp-example-gateway/internal/gateway"
+	"go.zerohttp.dev/example-gateway/internal/config"
+	"go.zerohttp.dev/example-gateway/internal/gateway"
 )
 
 func main() {
