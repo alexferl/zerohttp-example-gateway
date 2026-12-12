@@ -32,6 +32,8 @@ ZEROHTTP_DIR ?= ../zerohttp
 CONFIG_DIR ?= ../zerohttp-config
 CONTRIB_DIR ?= ../zerohttp-contrib
 
+# Temporary scaffolding for unreleased v2 modules. Remove the workspace
+# target and local checkouts once the modules resolve from the module proxy.
 workspace:
 	rm -f go.work go.work.sum
 	go work init
@@ -65,7 +67,7 @@ test: workspace
 
 audit: workspace
 	go mod verify
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 run: workspace
 	go run ./cmd/gateway --config config.example.toml
