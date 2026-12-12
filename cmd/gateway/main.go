@@ -67,7 +67,7 @@ func run(cfg *config.Config) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- app.Start()
+		errCh <- app.Start(context.Background())
 	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -102,7 +102,7 @@ func setupTracer(cfg *config.Config) (trace.Tracer, func(), error) {
 func newApp(cfg *config.Config, gw *gateway.Gateway, tracerImpl trace.Tracer) *zh.Server {
 	metricsAddr := cfg.Metrics.Addr
 	appCfg := zh.Config{
-		Server: &http.Server{Addr: cfg.Server.BindAddr},
+		HTTP: zh.HTTPConfig{Server: &http.Server{Addr: cfg.Server.BindAddr}},
 		Metrics: metrics.Config{
 			Enabled:       new(true),
 			Endpoint:      "/metrics",
