@@ -32,7 +32,6 @@ type route struct {
 	healthPath    string
 	healthTimeout time.Duration
 	handler       http.Handler
-	cleanup       func()
 }
 
 // New builds the route table from configuration. Each route gets its own
@@ -57,7 +56,7 @@ func New(cfg config.GatewayConfig, transport http.RoundTripper) (*Gateway, error
 			proxyCfg.RemoveHeaders = append(proxyCfg.RemoveHeaders, rc.Auth.APIKey.Header)
 		}
 
-		proxy, cleanup := reverseproxy.New(proxyCfg)
+		proxy := reverseproxy.New(proxyCfg)
 		handler := proxy(proxyFallback)
 
 		if rc.Timeout > 0 {
@@ -92,7 +91,6 @@ func New(cfg config.GatewayConfig, transport http.RoundTripper) (*Gateway, error
 			healthPath:    rc.HealthCheck.Path,
 			healthTimeout: rc.HealthCheck.Timeout,
 			handler:       handler,
-			cleanup:       cleanup,
 		})
 	}
 
@@ -123,13 +121,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Close releases resources held by the route proxies.
-func (g *Gateway) Close() {
-	for _, rt := range g.routes {
-		if rt.cleanup != nil {
-			rt.cleanup()
-		}
-	}
-}
+func (g *Gateway) Close() {}
 
 func (rt *route) matches(r *http.Request) bool {
 	if rt.host != "" && !hostMatches(rt.host, r.Host) {

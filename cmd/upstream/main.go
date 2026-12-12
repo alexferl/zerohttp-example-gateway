@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"net/http"
@@ -17,7 +18,7 @@ func main() {
 	flag.Parse()
 
 	app := zh.New(zh.Config{
-		Server: &http.Server{Addr: *bindAddr},
+		HTTP: zh.HTTPConfig{Server: &http.Server{Addr: *bindAddr}},
 	})
 
 	app.GET("/health", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
@@ -66,5 +67,5 @@ func main() {
 	app.DELETE("/{path...}", echo)
 	app.OPTIONS("/{path...}", echo)
 
-	log.Fatal(app.Start())
+	log.Fatal(app.Start(context.Background()))
 }
